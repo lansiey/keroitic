@@ -1,6 +1,6 @@
--- KeroMacLib.luau | Standalone Kero MacLib UI library
-local function createKeroMacLib()
--- MacLib visual fork by Lixtron/Hub, pinned at a9666138d454c85a854c1203c2365833bfd2d030. Local Kero adaptation.
+-- KromedeMacLib.luau | Standalone Kromede MacLib UI library
+local function createKromedeMacLib()
+-- MacLib visual fork by Lixtron/Hub, pinned at a9666138d454c85a854c1203c2365833bfd2d030. Local Kromede adaptation.
 local MacLib = {
 	Options = {},
 	Folder = "Maclib",
@@ -362,7 +362,7 @@ task.spawn(function()
 end)
 
 local function GetGui()
-	local GUI_NAME = "__KeroAnimeRebornMacLibGui"
+	local GUI_NAME = "__KromedeMacLibGui"
 	local function destroyExisting(parent)
 		if not parent then return end
 		local existing = parent:FindFirstChild(GUI_NAME)
@@ -821,7 +821,7 @@ return function(Editor,HTTP)
   raw=raw:match("^%s*(.-)%s*$")
   if raw:sub(1,3)=="```" then raw=raw:gsub("^```[jJ][sS][oO][nN]%s*",""):gsub("^```%s*",""):gsub("%s*```$","") end
   local value=HTTP:JSONDecode(raw)
-  assert(type(value)=="table" and value.Format=="KeroTheme" and value.Version==1,"Unsupported theme code")
+  assert(type(value)=="table" and value.Format=="KromedeTheme" and value.Version==1,"Unsupported theme code")
   local source=value.Theme
   assert(type(source)=="table" and type(source.colors)=="table","Theme colors are missing")
   local data={colors={}}
@@ -850,7 +850,7 @@ return function(Editor,HTTP)
  function Share.Encode(theme,name)
   local data=Editor.writeTheme(Editor.preview(theme))
   data.wallpaper=cleanImage(data.wallpaper);data.icon=cleanImage(data.icon);data.weatherIcon=cleanImage(data.weatherIcon)
-  return HTTP:JSONEncode({Format="KeroTheme",Version=1,Name=name or "Shared Theme",Theme=data})
+  return HTTP:JSONEncode({Format="KromedeTheme",Version=1,Name=name or "Shared Theme",Theme=data})
  end
  function Share.AutoSave(state)
   if state.autoSaveTheme==false then return end
@@ -868,7 +868,7 @@ return function(Editor,HTTP)
  end
  function Share.Build(section,state,window,save)
   local function notify(message)window:Notify({Title="Theme Sharing",Description=message,Duration=5})end
-  local input=section:Input({Name="Import Theme",Placeholder="Paste KeroTheme JSON",CharacterLimit=32768})
+  local input=section:Input({Name="Import Theme",Placeholder="Paste KromedeTheme JSON",CharacterLimit=32768})
   local pending,serial=nil,0
   local function restore()
    serial=serial+1
@@ -2355,11 +2355,11 @@ function MacLib:Window(Settings)
 	local _autoExecEnabled  = false
 	local _autoExecQueued   = false
 	if disableAutoExecute then
-		getgenv().__KEROANIMEREBORNMACLIB_AUTOEXEC_ENABLED = false
+		getgenv().__KROMEDEMACLIB_AUTOEXEC_ENABLED = false
 	end
 	local _AUTO_EXEC_LOADER = [[
-getgenv().__KEROANIMEREBORNMACLIB_AUTOEXEC_QUEUED = nil
-if getgenv().__KEROANIMEREBORNMACLIB_AUTOEXEC_ENABLED ~= false then
+getgenv().__KROMEDEMACLIB_AUTOEXEC_QUEUED = nil
+if getgenv().__KROMEDEMACLIB_AUTOEXEC_ENABLED ~= false then
 	task.wait(2)
 	loadstring(game:HttpGet("https://raw.githubusercontent.com/Lixtron/Hub/refs/heads/main/loader"))()
 end]]
@@ -2375,9 +2375,9 @@ end]]
 
 	local function _autoExecApply(enabled)
 		_autoExecEnabled = enabled
-		getgenv().__KEROANIMEREBORNMACLIB_AUTOEXEC_ENABLED = _autoExecEnabled
+		getgenv().__KROMEDEMACLIB_AUTOEXEC_ENABLED = _autoExecEnabled
 		if not _autoExecEnabled then return end
-		if _autoExecQueued or (getgenv().__KEROANIMEREBORNMACLIB_AUTOEXEC_QUEUED == true) then return end
+		if _autoExecQueued or (getgenv().__KROMEDEMACLIB_AUTOEXEC_QUEUED == true) then return end
 		local queueFn = _autoExecQueueFunction()
 		if not queueFn then
 			WindowFunctions:Notify({
@@ -2389,7 +2389,7 @@ end]]
 		local ok, err = pcall(queueFn, _AUTO_EXEC_LOADER)
 		if ok then
 			_autoExecQueued = true
-			getgenv().__KEROANIMEREBORNMACLIB_AUTOEXEC_QUEUED = true
+			getgenv().__KROMEDEMACLIB_AUTOEXEC_QUEUED = true
 		else
 			WindowFunctions:Notify({
 				Title = "Auto Execute",
@@ -2763,7 +2763,7 @@ end]]
 	local title = Instance.new("TextLabel")
 	title.Name = "Title"
 	title.FontFace = Font.new(assets.interFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-	title.Text = "Kero Hub"
+	title.Text = "Kromede"
 	title.TextColor3 = Color3.fromRGB(255, 255, 255)
 	title.TextSize = 19
 	title.TextTransparency = 0.05
@@ -3506,7 +3506,7 @@ end
 ]==================],"CrossoverRE.BlurLifetime"))()
 	local blurLifetime=createBlurLifetime(function()
 		local effect=Instance.new("DepthOfFieldEffect")
-		effect.Name="KeroCrossoverRE_Acrylic"
+		effect.Name="KromedeCrossoverRE_Acrylic"
 		effect.FarIntensity=0;effect.FocusDistance=51.6
 		effect.InFocusRadius=50;effect.NearIntensity=1
 		return effect
@@ -7721,7 +7721,7 @@ end
 
 		return SectionFunctions
 	end
-	local GLOBAL_UI_PATH = "KeroAnimeRebornMacLib/ui_settings.json"
+	local GLOBAL_UI_PATH = "Kromede/ui_settings.json"
 
 	local _isLoadingUISettings = false
 
@@ -7782,8 +7782,8 @@ end
 		end
 		if isStudio or type(writefile) ~= "function" then return false end
 		if type(isfolder) == "function" and type(makefolder) == "function" then
-			local ok, exists = pcall(isfolder, "KeroAnimeRebornMacLib")
-			if ok and not exists then pcall(makefolder, "KeroAnimeRebornMacLib") end
+			local ok, exists = pcall(isfolder, "Kromede")
+			if ok and not exists then pcall(makefolder, "Kromede") end
 		end
 		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, data)
 		if not ok then return false end
@@ -9088,7 +9088,7 @@ end
 
 	(function()
 		compactGui = Instance.new("ScreenGui")
-		compactGui.Name = "KeroAnimeRebornMacLibOverlay"
+		compactGui.Name = "KromedeMacLibOverlay"
 		compactGui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
 		compactGui.ResetOnSpawn = false
 		compactGui.DisplayOrder = 10000030
@@ -9208,7 +9208,7 @@ end
 			return item
 		end
 
-		local brand = label("KeroAnimeRebornMacLib", 38, UDim2.fromOffset(58, 36), true)
+		local brand = label("KromedeMacLib", 38, UDim2.fromOffset(58, 36), true)
 		local stats = label("-- FPS  ·  -- ms", 104, UDim2.new(1, -112, 0, 36), false)
 		local separator = ThemeEditor.frame(compactBar, "Divider", 1)
 		separator.Position = UDim2.fromOffset(96, 9)
@@ -9273,4 +9273,4 @@ end
 end
 return MacLib
 end
-return createKeroMacLib
+return createKromedeMacLib
