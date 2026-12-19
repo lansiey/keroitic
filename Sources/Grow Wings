@@ -431,292 +431,773 @@ Hub.connections[#Hub.connections + 1] = RunService.Heartbeat:Connect(function(dt
     if not ok then Hub.phase = "error: " .. tostring(err) end
 end)
 
---==============================================================================
--- UI
---==============================================================================
-local C = {
-    bg = Color3.fromRGB(18, 20, 28),
-    panel = Color3.fromRGB(26, 29, 40),
-    row = Color3.fromRGB(35, 39, 53),
-    accent = Color3.fromRGB(124, 92, 255),
-    good = Color3.fromRGB(52, 199, 123),
-    warn = Color3.fromRGB(255, 176, 74),
-    bad = Color3.fromRGB(255, 84, 102),
-    text = Color3.fromRGB(236, 239, 246),
-    dim = Color3.fromRGB(148, 156, 178),
+local MACLIB_URLS = {
+    "https://raw.githubusercontent.com/lansiey/keroitic/main/KeroMacLib.luau",
+    "https://cdn.jsdelivr.net/gh/lansiey/keroitic@main/KeroMacLib.luau",
 }
+local MACLIB_CACHE_DIR = "Kromede"
+local MACLIB_CACHE = "Kromede/maclib_v2.luau"
+local MACLIB_MIN_SIZE = 10000
 
-local function inst(cls, props, parent)
-    local o = Instance.new(cls)
-    for k, v in pairs(props) do o[k] = v end
-    o.Parent = parent
-    return o
+local function readMacLibCache()
+    local okI, isf = pcall(function() return type(isfile) == "function" and type(readfile) == "function" and isfile(MACLIB_CACHE) end)
+    if not (okI and isf) then return nil end
+    local ok, cached = pcall(readfile, MACLIB_CACHE)
+    if ok and type(cached) == "string" and #cached >= MACLIB_MIN_SIZE then return cached end
+    return nil
 end
 
-local function corner(o, r)
-    return inst("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+local function writeMacLibCache(source)
+    if type(source) ~= "string" or #source < MACLIB_MIN_SIZE then return end
+    if type(writefile) ~= "function" then return end
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(MACLIB_CACHE_DIR) then
+            pcall(makefolder, MACLIB_CACHE_DIR)
+        end
+        writefile(MACLIB_CACHE, source)
+    end)
 end
+
+local function resolveHttpRequestFn()
+    local fn
+    if pcall(function() fn = request end) and type(fn) == "function" then return fn end
+    fn = nil
+    if pcall(function() fn = http_request end) and type(fn) == "function" then return fn end
+    return nil
+end
+
+local function fetchMacLibRemote()
+    for _, url in ipairs(MACLIB_URLS) do
+        local okGet, body = pcall(function()
+            if type(game.HttpGet) ~= "function" then error("no HttpGet") end
+            return game:HttpGet(url)
+        end)
+        if okGet and type(body) == "string" and #body >= MACLIB_MIN_SIZE then return body, url end
+        local fn = resolveHttpRequestFn()
+        if fn then
+            local okReq, res = pcall(function()
+                local response = fn({ Url = url, Method = "GET" })
+                if type(response) == "table" then return response.Body or response.body end
+                return response
+            end)
+            if okReq and type(res) == "string" and #res >= MACLIB_MIN_SIZE then return res, url end
+        end
+    end
+    return nil
+end
+
+local function tryBuildFactory(source)
+    if type(source) ~= "string" then return nil, nil, "no source" end
+    if type(loadstring) ~= "function" then return nil, nil, "loadstring unavailable" end
+    local chunk, reason = loadstring(source, "=KromedeMacLib")
+    if not chunk then return nil, nil, "compile: " .. tostring(reason) end
+    local okChunk, factory = pcall(chunk)
+    if not okChunk then return nil, nil, "init: " .. tostring(factory) end
+    if type(factory) ~= "function" then return nil, nil, "invalid factory" end
+    local okLib, lib = pcall(factory)
+    if not okLib then return nil, nil, "library: " .. tostring(lib) end
+    if type(lib) ~= "table" or type(lib.Window) ~= "function" then return nil, nil, "library has no Window" end
+    return factory, lib
+end
+
+local function loadMacLib(fresh)
+    if not fresh then
+        local existing = shared.__KromedeMacLibFactory
+        if type(existing) == "function" then
+            local okLib, lib = pcall(existing)
+            if okLib and type(lib) == "table" and type(lib.Window) == "function" then return lib end
+            shared.__KromedeMacLibFactory = nil
+        end
+    end
+    local reason
+    local cached = readMacLibCache()
+    if cached then
+        local factory, lib, err = tryBuildFactory(cached)
+        if factory then
+            shared.__KromedeMacLibFactory = factory
+            return lib
+        end
+        reason = "cache " .. tostring(err)
+    end
+    local source, origin = fetchMacLibRemote()
+    if source then
+        local factory, lib, err = tryBuildFactory(source)
+        if factory then
+            writeMacLibCache(source)
+            shared.__KromedeMacLibFactory = factory
+            return lib
+        end
+        reason = tostring(origin) .. " " .. tostring(err)
+    else
+        reason = tostring(reason or "no cache") .. "; GitHub download failed"
+    end
+    error("KeroMacLib unavailable: " .. tostring(reason), 0)
+end
+
+local function macLibGuiAttached()
+    local roots = {}
+    pcall(function() if type(gethui) == "function" then local h = gethui(); if h then roots[#roots + 1] = h end end end)
+    pcall(function() roots[#roots + 1] = game:GetService("CoreGui") end)
+    pcall(function()
+        local pg = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if pg then roots[#roots + 1] = pg end
+    end)
+    for _, root in ipairs(roots) do
+        local ok, gui = pcall(function() return root:FindFirstChild("__KromedeMacLibGui") end)
+        if ok and gui and gui:IsA("ScreenGui") then
+            local okKids, count = pcall(function() return #gui:GetChildren() end)
+            if okKids and count > 0 then return true end
+        end
+    end
+    return false
+end
+
+local function createUiWindow(settings)
+    local lastErr = "unknown error"
+    for attempt = 1, 2 do
+        if shared.__KromedeMacLibForceFallback == true then lastErr = "fallback forced"; break end
+        local ok, lib = pcall(loadMacLib, attempt > 1)
+        if ok and type(lib) == "table" then
+            local okWin, win = pcall(function() return lib:Window(settings) end)
+            if okWin and type(win) == "table" then
+                task.wait(0.15)
+                if macLibGuiAttached() then return win, "maclib" end
+                lastErr = "MacLib window did not attach a ScreenGui"
+                pcall(function() if type(win.Unload) == "function" then win:Unload() end end)
+                shared.__KromedeMacLibFactory = nil
+            else
+                lastErr = tostring(win)
+            end
+        else
+            lastErr = tostring(lib)
+        end
+    end
+    return nil, lastErr
+end
+
+local function createFallbackWindow(settings)
+    settings = settings or {}
+    local PlayersService = game:GetService("Players")
+    local playerGui = PlayersService.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        or PlayersService.LocalPlayer:WaitForChild("PlayerGui", 5)
+    if not playerGui then return nil end
+    local previousGui = playerGui:FindFirstChild("KromedeGrowWings")
+    if previousGui then previousGui:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "KromedeGrowWings"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 99999
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = playerGui
+
+    local frame = Instance.new("Frame")
+    frame.Name = "Window"
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Position = UDim2.fromScale(0.5, 0.5)
+    frame.Size = settings.Size or UDim2.fromOffset(720, 480)
+    frame.BackgroundColor3 = Color3.fromRGB(20, 18, 32)
+    frame.BorderSizePixel = 0
+    frame.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = frame
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(120, 96, 220)
+    stroke.Transparency = 0.55
+    stroke.Thickness = 1.5
+    stroke.Parent = frame
+
+    local bar = Instance.new("Frame")
+    bar.Name = "TopBar"
+    bar.Size = UDim2.new(1, 0, 0, 46)
+    bar.BackgroundTransparency = 1
+    bar.Parent = frame
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.fromOffset(16, 0)
+    title.Size = UDim2.new(1, -60, 1, 0)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 17
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Text = tostring(settings.Title or "Kromede") .. (settings.Subtitle and ("  |  " .. tostring(settings.Subtitle)) or "")
+    title.Parent = bar
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Name = "Close"
+    closeBtn.AnchorPoint = Vector2.new(1, 0.5)
+    closeBtn.Position = UDim2.new(1, -12, 0.5, 0)
+    closeBtn.Size = UDim2.fromOffset(32, 32)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(46, 38, 74)
+    closeBtn.BorderSizePixel = 0
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.Text = "x"
+    closeBtn.TextColor3 = Color3.fromRGB(230, 226, 255)
+    closeBtn.TextSize = 16
+    closeBtn.Parent = bar
+    local closeCorner = Instance.new("UICorner")
+    closeCorner.CornerRadius = UDim.new(0, 8)
+    closeCorner.Parent = closeBtn
+
+    local body = Instance.new("Frame")
+    body.Name = "Body"
+    body.BackgroundTransparency = 1
+    body.Position = UDim2.fromOffset(0, 50)
+    body.Size = UDim2.new(1, 0, 1, -50)
+    body.Parent = frame
+    local bodyPad = Instance.new("UIPadding")
+    bodyPad.PaddingLeft = UDim.new(0, 14)
+    bodyPad.PaddingRight = UDim.new(0, 14)
+    bodyPad.PaddingBottom = UDim.new(0, 14)
+    bodyPad.Parent = body
+
+    local columns = {}
+    local function makeColumn(side, parent)
+        local col = Instance.new("Frame")
+        col.Name = tostring(side or "Left") .. "Column"
+        col.BackgroundColor3 = Color3.fromRGB(28, 25, 45)
+        col.BorderSizePixel = 0
+        col.Position = side == "Right" and UDim2.fromScale(0.5, 0) or UDim2.fromScale(0, 0)
+        col.Size = UDim2.new(0.5, -6, 1, 0)
+        col.Parent = parent or body
+        local cCorner = Instance.new("UICorner")
+        cCorner.CornerRadius = UDim.new(0, 10)
+        cCorner.Parent = col
+        local pad = Instance.new("UIPadding")
+        pad.PaddingLeft = UDim.new(0, 12)
+        pad.PaddingRight = UDim.new(0, 12)
+        pad.PaddingTop = UDim.new(0, 12)
+        pad.PaddingBottom = UDim.new(0, 12)
+        pad.Parent = col
+        local list = Instance.new("UIListLayout")
+        list.SortOrder = Enum.SortOrder.LayoutOrder
+        list.Padding = UDim.new(0, 8)
+        list.Parent = col
+        columns[#columns + 1] = col
+        return col, 0
+    end
+
+    local function makeLabel(parent, order, text, size, color, bold)
+        local lbl = Instance.new("TextLabel")
+        lbl.BackgroundTransparency = 1
+        lbl.LayoutOrder = order
+        lbl.Size = UDim2.new(1, 0, 0, 0)
+        lbl.AutomaticSize = Enum.AutomaticSize.Y
+        lbl.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+        lbl.TextSize = size or 13
+        lbl.TextColor3 = color or Color3.fromRGB(225, 222, 245)
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextWrapped = true
+        lbl.Text = text or ""
+        lbl.Parent = parent
+        return lbl
+    end
+
+    local notifyHost = Instance.new("Frame")
+    notifyHost.Name = "Notifications"
+    notifyHost.AnchorPoint = Vector2.new(1, 1)
+    notifyHost.Position = UDim2.new(1, -16, 1, -16)
+    notifyHost.Size = UDim2.fromOffset(280, 0)
+    notifyHost.AutomaticSize = Enum.AutomaticSize.Y
+    notifyHost.BackgroundTransparency = 1
+    notifyHost.Parent = gui
+    local notifyList = Instance.new("UIListLayout")
+    notifyList.SortOrder = Enum.SortOrder.LayoutOrder
+    notifyList.VerticalAlignment = Enum.VerticalAlignment.Bottom
+    notifyList.Padding = UDim.new(0, 8)
+    notifyList.Parent = notifyHost
+
+    local unloadedCallbacks = {}
+    local unloaded = false
+    local window
+
+    local function newSection(side, parent)
+        local col, order = makeColumn(side, parent)
+        local section = {}
+        local function nextOrder()
+            order += 1
+            return order
+        end
+        function section:Header(opts)
+            opts = opts or {}
+            local lbl = makeLabel(col, nextOrder(), tostring(opts.Text or opts.Name or ""), 15, Color3.fromRGB(255, 255, 255), true)
+            return {UpdateName = function(_, t) lbl.Text = tostring(t) end}
+        end
+        function section:Label(opts)
+            opts = opts or {}
+            local lbl = makeLabel(col, nextOrder(), tostring(opts.Text or opts.Name or ""), 13, Color3.fromRGB(196, 192, 222))
+            return {UpdateName = function(_, t) lbl.Text = tostring(t) end}
+        end
+        function section:Toggle(opts)
+            opts = opts or {}
+            local state = opts.Default == true
+            local row = Instance.new("Frame")
+            row.Name = tostring(opts.Name or "Toggle")
+            row.BackgroundColor3 = Color3.fromRGB(38, 33, 62)
+            row.BorderSizePixel = 0
+            row.Size = UDim2.new(1, 0, 0, 40)
+            row.LayoutOrder = nextOrder()
+            row.Parent = col
+            local rowCorner = Instance.new("UICorner")
+            rowCorner.CornerRadius = UDim.new(0, 8)
+            rowCorner.Parent = row
+            local nameLbl = Instance.new("TextLabel")
+            nameLbl.BackgroundTransparency = 1
+            nameLbl.Position = UDim2.fromOffset(10, 0)
+            nameLbl.Size = UDim2.new(1, -76, 1, 0)
+            nameLbl.Font = Enum.Font.Gotham
+            nameLbl.TextSize = 13
+            nameLbl.TextColor3 = Color3.fromRGB(235, 232, 250)
+            nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+            nameLbl.Text = tostring(opts.Name or "")
+            nameLbl.Parent = row
+            local btn = Instance.new("TextButton")
+            btn.AnchorPoint = Vector2.new(1, 0.5)
+            btn.Position = UDim2.new(1, -8, 0.5, 0)
+            btn.Size = UDim2.fromOffset(52, 26)
+            btn.BorderSizePixel = 0
+            btn.Font = Enum.Font.GothamBold
+            btn.TextSize = 12
+            btn.Parent = row
+            local btnCorner = Instance.new("UICorner")
+            btnCorner.CornerRadius = UDim.new(0, 13)
+            btnCorner.Parent = btn
+            local api = {Kind = "Toggle", Settings = opts}
+            local function paint()
+                btn.Text = state and "ON" or "OFF"
+                btn.BackgroundColor3 = state and Color3.fromRGB(124, 92, 255) or Color3.fromRGB(66, 60, 98)
+                btn.TextColor3 = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(190, 186, 215)
+            end
+            paint()
+            local function setState(value, fire)
+                state = value == true
+                paint()
+                if fire and type(opts.Callback) == "function" then pcall(opts.Callback, state) end
+            end
+            btn.MouseButton1Click:Connect(function() setState(not state, true) end)
+            function api:UpdateState(value) setState(value, true) end
+            function api:GetState() return state end
+            function api:UpdateName(text) nameLbl.Text = tostring(text) end
+            return api
+        end
+        function section:Dropdown(opts)
+            opts = opts or {}
+            local options = opts.Options or {}
+            local index = tonumber(opts.Default) or 1
+            if index < 1 or index > math.max(1, #options) then index = 1 end
+            local row = Instance.new("Frame")
+            row.Name = tostring(opts.Name or "Dropdown")
+            row.BackgroundColor3 = Color3.fromRGB(38, 33, 62)
+            row.BorderSizePixel = 0
+            row.Size = UDim2.new(1, 0, 0, 0)
+            row.AutomaticSize = Enum.AutomaticSize.Y
+            row.LayoutOrder = nextOrder()
+            row.Parent = col
+            local rowCorner = Instance.new("UICorner")
+            rowCorner.CornerRadius = UDim.new(0, 8)
+            rowCorner.Parent = row
+            local pad = Instance.new("UIPadding")
+            pad.PaddingLeft = UDim.new(0, 10)
+            pad.PaddingRight = UDim.new(0, 10)
+            pad.PaddingTop = UDim.new(0, 8)
+            pad.PaddingBottom = UDim.new(0, 8)
+            pad.Parent = row
+            local list = Instance.new("UIListLayout")
+            list.SortOrder = Enum.SortOrder.LayoutOrder
+            list.Padding = UDim.new(0, 4)
+            list.Parent = row
+            local nameLbl = Instance.new("TextLabel")
+            nameLbl.BackgroundTransparency = 1
+            nameLbl.LayoutOrder = 1
+            nameLbl.Size = UDim2.new(1, 0, 0, 0)
+            nameLbl.AutomaticSize = Enum.AutomaticSize.Y
+            nameLbl.Font = Enum.Font.Gotham
+            nameLbl.TextSize = 12
+            nameLbl.TextColor3 = Color3.fromRGB(170, 166, 205)
+            nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+            nameLbl.Text = tostring(opts.Name or "")
+            nameLbl.Parent = row
+            local btn = Instance.new("TextButton")
+            btn.LayoutOrder = 2
+            btn.Size = UDim2.new(1, 0, 0, 30)
+            btn.BackgroundColor3 = Color3.fromRGB(52, 46, 84)
+            btn.BorderSizePixel = 0
+            btn.Font = Enum.Font.GothamMedium
+            btn.TextSize = 12
+            btn.TextColor3 = Color3.fromRGB(240, 237, 255)
+            btn.TextXAlignment = Enum.TextXAlignment.Left
+            btn.TextTruncate = Enum.TextTruncate.AtEnd
+            btn.Text = tostring(options[index] or "")
+            btn.Parent = row
+            local btnCorner = Instance.new("UICorner")
+            btnCorner.CornerRadius = UDim.new(0, 6)
+            btnCorner.Parent = btn
+            local btnPad = Instance.new("UIPadding")
+            btnPad.PaddingLeft = UDim.new(0, 8)
+            btnPad.PaddingRight = UDim.new(0, 8)
+            btnPad.Parent = btn
+            local api = {Kind = "Dropdown", Settings = opts}
+            local function select(newIndex, fire, silent)
+                if #options == 0 then return end
+                index = ((newIndex - 1) % #options) + 1
+                btn.Text = tostring(options[index])
+                if fire and not silent and type(opts.Callback) == "function" then pcall(opts.Callback, btn.Text) end
+            end
+            btn.MouseButton1Click:Connect(function() select(index + 1, true, false) end)
+            function api:UpdateSelection(text, silent)
+                for i, option in ipairs(options) do
+                    if option == text then select(i, true, silent == true); return end
+                end
+            end
+            function api:GetState() return btn.Text end
+            function api:UpdateName(text) nameLbl.Text = tostring(text) end
+            return api
+        end
+        function section:Button(opts)
+            opts = opts or {}
+            local btn = Instance.new("TextButton")
+            btn.Name = tostring(opts.Name or "Button")
+            btn.LayoutOrder = nextOrder()
+            btn.Size = UDim2.new(1, 0, 0, 36)
+            btn.BackgroundColor3 = Color3.fromRGB(124, 92, 255)
+            btn.BorderSizePixel = 0
+            btn.Font = Enum.Font.GothamBold
+            btn.TextSize = 13
+            btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            btn.Text = tostring(opts.Name or "Button")
+            btn.Parent = col
+            local btnCorner = Instance.new("UICorner")
+            btnCorner.CornerRadius = UDim.new(0, 8)
+            btnCorner.Parent = btn
+            btn.MouseButton1Click:Connect(function()
+                if type(opts.Callback) == "function" then pcall(opts.Callback) end
+            end)
+            local api = {Kind = "Button", Settings = opts}
+            function api:UpdateName(text) btn.Text = tostring(text) end
+            return api
+        end
+        return section
+    end
+
+    window = { Settings = settings }
+    function window:UpdateTitle() end
+    function window:TabGroup()
+        local group = {}
+        local barRow = Instance.new("Frame")
+        barRow.Name = "TabBar"
+        barRow.BackgroundTransparency = 1
+        barRow.Position = UDim2.fromOffset(230, 11)
+        barRow.Size = UDim2.new(1, -292, 0, 24)
+        barRow.Parent = bar
+        local barList = Instance.new("UIListLayout")
+        barList.FillDirection = Enum.FillDirection.Horizontal
+        barList.Padding = UDim.new(0, 6)
+        barList.SortOrder = Enum.SortOrder.LayoutOrder
+        barList.Parent = barRow
+        local pages, buttons, tabCount = {}, {}, 0
+        local function show(name)
+            for n, p in pairs(pages) do p.Visible = (n == name) end
+            for n, b in pairs(buttons) do
+                b.BackgroundColor3 = (n == name) and Color3.fromRGB(124, 92, 255) or Color3.fromRGB(52, 46, 84)
+            end
+        end
+        function group:Tab(opts)
+            opts = opts or {}
+            tabCount += 1
+            local name = tostring(opts.Name or ("Tab" .. tabCount))
+            local page = Instance.new("Frame")
+            page.Name = "Page_" .. name
+            page.BackgroundTransparency = 1
+            page.Size = UDim2.fromScale(1, 1)
+            page.Parent = body
+            local btn = Instance.new("TextButton")
+            btn.Name = "Tab_" .. name
+            btn.LayoutOrder = tabCount
+            btn.Size = UDim2.fromOffset(84, 24)
+            btn.BackgroundColor3 = Color3.fromRGB(52, 46, 84)
+            btn.BorderSizePixel = 0
+            btn.Font = Enum.Font.GothamBold
+            btn.TextSize = 12
+            btn.TextColor3 = Color3.fromRGB(240, 237, 255)
+            btn.Text = name
+            btn.Parent = barRow
+            local btnCorner = Instance.new("UICorner")
+            btnCorner.CornerRadius = UDim.new(0, 6)
+            btnCorner.Parent = btn
+            pages[name] = page
+            buttons[name] = btn
+            btn.MouseButton1Click:Connect(function() show(name) end)
+            if tabCount == 1 then show(name) end
+            return {
+                Section = function(_, s)
+                    return newSection((type(s) == "table" and s.Side) or "Left", page)
+                end,
+                Select = function() show(name) end,
+            }
+        end
+        return group
+    end
+    window.onUnloaded = function(callback)
+        if type(callback) == "function" then unloadedCallbacks[#unloadedCallbacks + 1] = callback end
+    end
+    function window:Notify(opts)
+        opts = opts or {}
+        local card = Instance.new("Frame")
+        card.BackgroundColor3 = Color3.fromRGB(30, 26, 50)
+        card.BorderSizePixel = 0
+        card.Size = UDim2.new(1, 0, 0, 0)
+        card.AutomaticSize = Enum.AutomaticSize.Y
+        card.Parent = notifyHost
+        local cardCorner = Instance.new("UICorner")
+        cardCorner.CornerRadius = UDim.new(0, 8)
+        cardCorner.Parent = card
+        local cardPad = Instance.new("UIPadding")
+        cardPad.PaddingLeft = UDim.new(0, 10)
+        cardPad.PaddingRight = UDim.new(0, 10)
+        cardPad.PaddingTop = UDim.new(0, 8)
+        cardPad.PaddingBottom = UDim.new(0, 8)
+        cardPad.Parent = card
+        local cardList = Instance.new("UIListLayout")
+        cardList.SortOrder = Enum.SortOrder.LayoutOrder
+        cardList.Parent = card
+        local tLbl = makeLabel(card, 1, tostring(opts.Title or ""), 13, Color3.fromRGB(255, 255, 255), true)
+        local dLbl = makeLabel(card, 2, tostring(opts.Description or ""), 12, Color3.fromRGB(198, 194, 224), false)
+        tLbl.AutomaticSize = Enum.AutomaticSize.Y
+        dLbl.AutomaticSize = Enum.AutomaticSize.Y
+        local life = tonumber(opts.Lifetime) or 3
+        task.delay(life > 0 and life or 3, function() if card.Parent then card:Destroy() end end)
+    end
+    function window:Unload()
+        if unloaded then return end
+        unloaded = true
+        if gui.Parent then gui:Destroy() end
+        for _, callback in ipairs(unloadedCallbacks) do pcall(callback) end
+    end
+
+    closeBtn.MouseButton1Click:Connect(function() frame.Visible = not frame.Visible end)
+    pcall(function()
+        local UserInputService = game:GetService("UserInputService")
+        UserInputService.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if settings.Keybind and input.KeyCode == settings.Keybind then
+                frame.Visible = not frame.Visible
+            end
+        end)
+    end)
+    return window
+end
+
+--==============================================================================
+-- UI  (KeroMacLib window - the same look as Kromede's Build an AI hub)
+--==============================================================================
+local UI_SETTINGS = {
+    Title = "Kromede", Subtitle = "Grow Wings!",
+    Size = UDim2.fromOffset(720, 480), Keybind = Enum.KeyCode.RightShift,
+    AcrylicBlur = false, DisableAutoExecute = true,
+}
+local window, uiKind = createUiWindow(UI_SETTINGS)
+if not window then
+    local uiErr = tostring(uiKind)
+    warn("[Grow Wings] KeroMacLib UI unavailable (" .. uiErr .. ") - using built-in fallback UI")
+    window = createFallbackWindow(UI_SETTINGS)
+    uiKind = "fallback"
+    if not window then error("[Grow Wings] Could not create UI: " .. uiErr, 0) end
+end
+Hub.UIKind = uiKind
+Hub.Window = window
 
 local ui = Hub.ui
-ui.refreshers = {}
+ui.window = window
 
-local gui = inst("ScreenGui", { Name = "GrowWingsHub", ResetOnSpawn = false,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true }, PlayerGui)
-ui.gui = gui
-
-local root = inst("Frame", { Name = "Main", Size = UDim2.new(0, 520, 0, 412),
-    Position = UDim2.new(0, 24, 0, 64), BackgroundColor3 = C.bg,
-    BackgroundTransparency = 0.03, BorderSizePixel = 0, ClipsDescendants = true }, gui)
-corner(root, 12)
-inst("UIStroke", { Color = C.accent, Transparency = 0.55, Thickness = 1 }, root)
-ui.root = root
-
--- title bar (drag handle)
-local bar = inst("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.panel, BorderSizePixel = 0 }, root)
-inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 0), Size = UDim2.new(0, 320, 0, 34),
-    Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.accent, TextXAlignment = Enum.TextXAlignment.Left,
-    Text = "GROW WINGS  ·  KERO HUB" }, bar)
-inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 250, 0, 0), Size = UDim2.new(0, 200, 0, 34),
-    Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Right,
-    Text = "RightShift to hide" }, bar)
-local closeBtn = inst("TextButton", { Position = UDim2.new(1, -30, 0, 7), Size = UDim2.new(0, 20, 0, 20),
-    BackgroundColor3 = C.bad, BorderSizePixel = 0, AutoButtonColor = false, Text = "X", Font = Enum.Font.GothamBold,
-    TextSize = 11, TextColor3 = C.text }, bar)
-corner(closeBtn, 5)
-
--- dragging
-local dragStart, startPos, dragging = nil, nil, false
-bar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPos = root.Position
-    end
-end)
-Hub.connections[#Hub.connections + 1] = UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = false
-    end
-end)
-Hub.connections[#Hub.connections + 1] = UserInputService.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local d = input.Position - dragStart
-        root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-    end
-end)
-
--- tabs
-local TAB_Y = 34
-local TAB_H = 30
-local pages = {}
-local tabBtns = {}
-local function setTab(name)
-    for n, p in pairs(pages) do p.Visible = (n == name) end
-    for n, b in pairs(tabBtns) do b.BackgroundColor3 = (n == name) and C.accent or C.panel end
-    ui.currentTab = name
-end
-local function makeTab(name, index, total)
-    local w = 520 / total
-    local b = inst("TextButton", { Position = UDim2.new(0, (index - 1) * w, 0, TAB_Y), Size = UDim2.new(0, w, 0, TAB_H),
-        BackgroundColor3 = C.panel, BorderSizePixel = 0, AutoButtonColor = false, Text = name,
-        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text }, root)
-    b.MouseButton1Click:Connect(function() setTab(name) end)
-    tabBtns[name] = b
-    local page = inst("Frame", { Position = UDim2.new(0, 0, 0, TAB_Y + TAB_H), Size = UDim2.new(1, 0, 1, -(TAB_Y + TAB_H + 40)),
-        BackgroundTransparency = 1 }, root)
-    pages[name] = page
-    return page
-end
-
-local ROW_H = 26
-local function rowFrame(page, y, h)
-    local f = inst("Frame", { Position = UDim2.new(0, 12, 0, y), Size = UDim2.new(1, -24, 0, h or ROW_H),
-        BackgroundColor3 = C.row, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, page)
-    corner(f, 6)
-    return f
-end
-
-local function textIn(parent, x, y, w, h, text, color, size, bold, align)
-    return inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, x, 0, y),
-        Size = UDim2.new(0, w, 0, h), Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium,
-        TextSize = size or 13, TextColor3 = color or C.text, Text = text,
-        TextXAlignment = align or Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
-        TextTruncate = Enum.TextTruncate.AtEnd }, parent)
-end
-
-local function makeToggle(page, y, title, getter, setter)
-    local r = rowFrame(page, y)
-    textIn(r, 10, 0, 330, ROW_H, title, C.text, 13)
-    local btn = inst("TextButton", { Position = UDim2.new(1, -86, 0, 2), Size = UDim2.new(0, 76, 0, 22),
-        BackgroundColor3 = C.dim, BorderSizePixel = 0, AutoButtonColor = false, Text = "" }, r)
-    corner(btn, 6)
-    local txt = inst("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text, Text = "OFF",
-        TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center }, btn)
-    local function refresh()
-        local on = getter()
-        btn.BackgroundColor3 = on and C.good or C.dim
-        txt.Text = on and "ON" or "OFF"
-    end
-    btn.MouseButton1Click:Connect(function()
-        setter(not getter())
-        refresh()
-        if ui.onToggle then ui.onToggle() end
+if type(window.onUnloaded) == "function" then
+    window.onUnloaded(function()
+        if not Hub.destroyed then
+            task.defer(function() pcall(function() Hub:Destroy(true) end) end)
+        end
     end)
-    refresh()
-    table.insert(ui.refreshers, refresh)
-    return r
 end
 
-local function makeCycler(page, y, title, options, getter, setter, fmt)
-    local r = rowFrame(page, y)
-    textIn(r, 10, 0, 260, ROW_H, title, C.text, 13)
-    local btn = inst("TextButton", { Position = UDim2.new(1, -150, 0, 2), Size = UDim2.new(0, 140, 0, 22),
-        BackgroundColor3 = C.accent, BackgroundTransparency = 0.25, BorderSizePixel = 0, AutoButtonColor = false, Text = "" }, r)
-    corner(btn, 6)
-    local val = inst("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text,
-        TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center }, btn)
-    local function refresh()
-        local v = getter()
-        val.Text = fmt and fmt(v) or tostring(v)
+local function indexOf(list, value)
+    for i, v in ipairs(list) do
+        if v == value then return i end
     end
-    btn.MouseButton1Click:Connect(function()
-        local cur = getter()
-        local idx = 1
-        for i, v in ipairs(options) do if v == cur then idx = i break end end
-        setter(options[idx % #options + 1])
-        refresh()
-    end)
-    refresh()
-    table.insert(ui.refreshers, refresh)
-    return r
+    return 1
 end
 
-local function makeInfo(page, y, h, color, size)
-    local r = rowFrame(page, y, h)
-    local l = inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 0),
-        Size = UDim2.new(1, -20, 1, 0), Font = Enum.Font.GothamMedium, TextSize = size or 12,
-        TextColor3 = color or C.dim, Text = "", TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center, TextWrapped = true }, r)
-    return l
+local INTERVAL_LABELS = {}
+for _, v in ipairs(INTERVALS) do
+    INTERVAL_LABELS[#INTERVAL_LABELS + 1] = tostring(v) .. "s"
 end
 
---============================ FARM PAGE ======================================
-local farm = makeTab("Farm", 1, 3)
-makeToggle(farm, 8, "Auto Catch Bird", function() return Hub.Settings.AutoCatch end, function(v) Hub.Settings.AutoCatch = v; Hub:say("Auto Catch " .. (v and "ON" or "OFF")) end)
-makeToggle(farm, 38, "Auto Deliver Home", function() return Hub.Settings.AutoDeliver end, function(v) Hub.Settings.AutoDeliver = v end)
-makeCycler(farm, 68, "Priority", PRIORITIES, function() return Hub.Settings.Priority end, function(v) Hub.Settings.Priority = v end)
-makeCycler(farm, 98, "Rarity floor", RARITY_FLOORS, function() return Hub.Settings.RarityFloor end, function(v) Hub.Settings.RarityFloor = v end)
-makeToggle(farm, 128, "Safe Mode (never target Cosmic+)", function() return Hub.Settings.SafeMode end, function(v) Hub.Settings.SafeMode = v end)
-makeCycler(farm, 158, "Height budget", HEIGHT_MODES, function() return Hub.Settings.HeightMode end, function(v) Hub.Settings.HeightMode = v end,
-    function(v) return v == "Low" and "Y<=62" or (v == "Mid" and "Y<=110" or v) end)
-makeCycler(farm, 188, "Move mode", MODES, function() return Hub.Settings.Mode end, function(v) Hub.Settings.Mode = v end)
-makeCycler(farm, 218, "Catch interval", INTERVALS, function() return Hub.Settings.Interval end, function(v) Hub.Settings.Interval = v end,
-    function(v) return tostring(v) .. "s" end)
-local farmPhase = makeInfo(farm, 248, 22, C.text)
-local farmStats = makeInfo(farm, 274, 22, C.dim)
+local tabGroup = window:TabGroup()
 
---============================ FLIGHT PAGE ====================================
-local flight = makeTab("Flight", 2, 3)
-makeToggle(flight, 8, "Client Infinite Stamina (local only)", function() return Hub.Settings.ClientStamina end,
-    function(v)
-        Hub.Settings.ClientStamina = v
-        Hub:say(v and "client stamina spoof ON (server still enforces stamina!)" or "client stamina spoof OFF", v and "warn" or "info")
-    end)
-local fRealStam = makeInfo(flight, 38, ROW_H, C.text)
-local fRealState = makeInfo(flight, 68, ROW_H, C.text)
-local fClientState = makeInfo(flight, 98, ROW_H, C.dim)
-local fExh = makeInfo(flight, 128, ROW_H, C.dim)
-makeInfo(flight, 158, 110, C.warn, 12).Text =
-    "Why this is not real infinite stamina:\n" ..
-    "• Stamina, FlightState, Exhausted and carried pets are decided by the server from your movement (climb 1.667/stud x ThinAir, horizontal 0.28/stud).\n" ..
-    "• Spoofing GetAttribute only hides Exhausted from the local Flight module, so your wings keep working.\n" ..
-    "• The server still drops your carried pet on exhaustion and SkyHomes you back to the nest."
+--============================ FARM ============================================
+local farmTab = tabGroup:Tab({ Name = "Farm" })
+local farmLeft = farmTab:Section({ Side = "Left" })
+farmLeft:Header({ Text = "Auto Catch Bird" })
 
---============================ GUARD PAGE =====================================
-local guard = makeTab("Guard", 3, 3)
-local gKick = makeInfo(guard, 8, ROW_H, C.text)
-local gRarity = makeInfo(guard, 38, ROW_H, C.text)
-local gTaint = makeInfo(guard, 68, ROW_H, C.dim)
-local gLive = makeInfo(guard, 98, ROW_H, C.text)
-makeToggle(guard, 128, "Allow guarded rarity (DANGER: kick/strike)", function() return Hub.Settings.AllowGuarded end,
-    function(v) Hub.Settings.AllowGuarded = v; if v then Hub:say("flagged rarity unlocked - CatchGuard will kick you", "warn") end end)
-makeInfo(guard, 158, 92, C.bad, 12).Text = string.format(
-    "CatchGuard kick message:\n\"%s\"\nStay below %s rarity or you risk a strike.",
-    tostring(GUARD.KickMessage or "?"), tostring(GUARD.MinRarity or "Cosmic"))
-local gRefusal = makeInfo(guard, 254, ROW_H, C.dim)
+farmLeft:Toggle({
+    Name = "Auto Catch Bird", Default = Hub.Settings.AutoCatch,
+    Callback = function(v)
+        Hub.Settings.AutoCatch = v == true
+        if v then Hub.nextAt = 0 end
+        Hub:say("Auto Catch " .. (v and "ON" or "OFF"), v and "ok" or "info")
+    end,
+})
+farmLeft:Toggle({
+    Name = "Auto Deliver Home", Default = Hub.Settings.AutoDeliver,
+    Callback = function(v) Hub.Settings.AutoDeliver = v == true end,
+})
+farmLeft:Dropdown({
+    Name = "Priority", Options = PRIORITIES,
+    Default = indexOf(PRIORITIES, Hub.Settings.Priority),
+    Callback = function(v) Hub.Settings.Priority = tostring(v) end,
+})
+farmLeft:Dropdown({
+    Name = "Rarity floor", Options = RARITY_FLOORS,
+    Default = indexOf(RARITY_FLOORS, Hub.Settings.RarityFloor),
+    Callback = function(v) Hub.Settings.RarityFloor = tostring(v) end,
+})
+farmLeft:Toggle({
+    Name = "Safe Mode (never Cosmic+)", Default = Hub.Settings.SafeMode,
+    Callback = function(v)
+        Hub.Settings.SafeMode = v == true
+        Hub:say(v and "Safe Mode ON - Cosmic+ skipped" or "Safe Mode OFF - guarded pets allowed", v and "ok" or "warn")
+    end,
+})
+farmLeft:Dropdown({
+    Name = "Height budget", Options = HEIGHT_MODES,
+    Default = indexOf(HEIGHT_MODES, Hub.Settings.HeightMode),
+    Callback = function(v) Hub.Settings.HeightMode = tostring(v) end,
+})
+farmLeft:Dropdown({
+    Name = "Move mode", Options = MODES,
+    Default = indexOf(MODES, Hub.Settings.Mode),
+    Callback = function(v) Hub.Settings.Mode = tostring(v) end,
+})
+farmLeft:Dropdown({
+    Name = "Catch interval", Options = INTERVAL_LABELS,
+    Default = indexOf(INTERVAL_LABELS, tostring(Hub.Settings.Interval) .. "s"),
+    Callback = function(v)
+        local n = tonumber(tostring(v):match("%d+"))
+        Hub.Settings.Interval = n or Hub.Settings.Interval
+    end,
+})
 
---============================ FOOTER =========================================
-local footer = inst("Frame", { Position = UDim2.new(0, 0, 1, -40), Size = UDim2.new(1, 0, 0, 40),
-    BackgroundColor3 = C.panel, BorderSizePixel = 0 }, root)
-local footPhase = inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 0), Size = UDim2.new(1, -24, 0, 20),
-    Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
-    Text = "idle" }, footer)
-local footLog = inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 19), Size = UDim2.new(1, -24, 0, 20),
-    Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left,
-    Text = "" }, footer)
-ui.refreshLog = function()
-    local first = Hub.Log[1]
-    footLog.Text = first and first.text or ""
-    footLog.TextColor3 = (first and first.kind == "warn") and C.warn or ((first and first.kind == "ok") and C.good or C.dim)
-end
+local farmRight = farmTab:Section({ Side = "Right" })
+farmRight:Header({ Text = "Live Status" })
+local farmPhase = farmRight:Label({ Text = "Phase: idle" })
+local farmStats = farmRight:Label({ Text = "Caught 0 · Delivered 0 · Refused 0 · Attempts 0" })
+local farmTarget = farmRight:Label({ Text = "Target: none" })
+local farmSafety = farmRight:Label({ Text = "Safe Mode ON · Height Low" })
+local farmLog = farmRight:Label({ Text = "" })
 
---============================ REFRESH LOOP ===================================
-table.insert(ui.refreshers, function()
-    farmPhase.Text = "phase: " .. tostring(Hub.phase)
-    local s = Hub.Stats
-    farmStats.Text = string.format("caught %d · delivered %d · refused %d · attempts %d", s.Caught, s.Delivered, s.Refused, s.Attempts)
-    local realSt = Hub.Real.Stamina
-    fRealStam.Text = string.format("server Stamina: %s / %s", tostring(math.floor(tonumber(realSt) or 0)), tostring(LP:GetAttribute("MaxStamina")))
-    fRealState.Text = "server FlightState: " .. tostring(Hub.Real.FlightState or "?")
-    fClientState.Text = "client sees FlightState: " .. tostring(LP:GetAttribute("FlightState")) .. "   Stamina: " .. tostring(math.floor(tonumber(LP:GetAttribute("Stamina")) or 0))
-    local snap = Store.Snapshot
-    local stats = snap and snap.Stats
-    fExh.Text = string.format("Exhaustions %s · Drops %s · Catches %s", tostring(stats and stats.Exhaustions), tostring(stats and stats.Drops), tostring(stats and stats.Catches))
-    gKick.Text = string.format("Kick %s · KickStrikes %s · StrikeSeconds %s · Enforce %s", tostring(GUARD.Kick), tostring(GUARD.KickStrikes), tostring(GUARD.StrikeSeconds), tostring(GUARD.Enforce))
-    gRarity.Text = string.format("protected rarity: %s+ · StrikeRadius %.0f · Trust %.0fs/%.0f studs", tostring(GUARD.MinRarity), tonumber(GUARD.StrikeRadius) or 0, tonumber(GUARD.TrustSeconds) or 0, tonumber(GUARD.TrustRadius) or 0)
-    gTaint.Text = string.format("taint +%s · minOver %s · ratio %s · heal %s/%ss", tostring(GUARD.TaintUp), tostring(GUARD.TaintMinOver), tostring(GUARD.TaintRatio), tostring(GUARD.TaintHealUp), tostring(GUARD.TaintHealSeconds))
-    gLive.Text = string.format("live: Stats.Strikes %s · Exhaustions %s · Drops %s", tostring(stats and stats.Strikes), tostring(stats and stats.Exhaustions), tostring(stats and stats.Drops))
-    gRefusal.Text = "last refusal: " .. (Hub.refusalAt > 0 and ("detected (total " .. Hub.Stats.Refused .. ")") or "none yet")
-    footPhase.Text = tostring(Hub.phase)
-end)
+--============================ FLIGHT ==========================================
+local flightTab = tabGroup:Tab({ Name = "Flight" })
+local flightLeft = flightTab:Section({ Side = "Left" })
+flightLeft:Header({ Text = "Stamina (server authoritative)" })
+flightLeft:Toggle({
+    Name = "Client Infinite Stamina (local only)", Default = Hub.Settings.ClientStamina,
+    Callback = function(v)
+        Hub.Settings.ClientStamina = v == true
+        Hub:say(v and "client stamina spoof ON (server still enforces stamina)" or "client stamina spoof OFF", v and "warn" or "info")
+    end,
+})
+local fServerStam = flightLeft:Label({ Text = "server Stamina: ?" })
+local fServerState = flightLeft:Label({ Text = "server FlightState: ?" })
+local fClientState = flightLeft:Label({ Text = "client sees: ?" })
+local fExh = flightLeft:Label({ Text = "Exhaustions ? · Drops ? · Catches ?" })
 
-ui.refreshLog()
-setTab("Farm")
+local flightRight = flightTab:Section({ Side = "Right" })
+flightRight:Header({ Text = "Why this is not real infinite stamina" })
+flightRight:Label({ Text = "• Stamina, FlightState, Exhausted and carried pets are decided by the server from your movement (climb 1.667/stud x ThinAir, horizontal 0.28/stud)." })
+flightRight:Label({ Text = "• Spoofing GetAttribute only hides Exhausted from the local Flight module, so your wings keep working." })
+flightRight:Label({ Text = "• The server still drops your carried pet on exhaustion and SkyHomes you back to the nest." })
 
--- keybind: RightShift hides / shows the window
-Hub.connections[#Hub.connections + 1] = UserInputService.InputBegan:Connect(function(input, processed)
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        ui.root.Visible = not ui.root.Visible
-    end
-end)
-closeBtn.MouseButton1Click:Connect(function() ui.root.Visible = false end)
+--============================ GUARD ===========================================
+local guardTab = tabGroup:Tab({ Name = "Guard" })
+local guardLeft = guardTab:Section({ Side = "Left" })
+guardLeft:Header({ Text = "CatchGuard" })
+local gKick = guardLeft:Label({ Text = "Kick ? · KickStrikes ? · StrikeSeconds ? · Enforce ?" })
+local gRarity = guardLeft:Label({ Text = "protected rarity: ?" })
+local gTaint = guardLeft:Label({ Text = "taint ?" })
+local gLive = guardLeft:Label({ Text = "live: Strikes ? · Exhaustions ?" })
+guardLeft:Toggle({
+    Name = "Allow guarded rarity (DANGER)", Default = Hub.Settings.AllowGuarded,
+    Callback = function(v)
+        Hub.Settings.AllowGuarded = v == true
+        if v then Hub:say("flagged rarity unlocked - CatchGuard will kick you", "warn") end
+    end,
+})
 
-local refreshAcc = 0
-Hub.connections[#Hub.connections + 1] = RunService.Heartbeat:Connect(function(dt)
-    if Hub.destroyed then return end
-    refreshAcc = refreshAcc + dt
-    if refreshAcc < 0.15 then return end
-    refreshAcc = 0
-    for _, fn in ipairs(ui.refreshers) do pcall(fn) end
-    if Hub.stepUi then Hub.stepUi() end
-end)
+local guardRight = guardTab:Section({ Side = "Right" })
+guardRight:Header({ Text = "Kick message" })
+guardRight:Label({ Text = string.format("CatchGuard kick message:\n\"%s\"", tostring(GUARD.KickMessage or "?")) })
+guardRight:Label({ Text = string.format("Stay below %s rarity or you risk a strike.", tostring(GUARD.MinRarity or "Cosmic")) })
+local gRefusal = guardRight:Label({ Text = "last refusal: none yet" })
 
---==============================================================================
--- Cleanup
---==============================================================================
-function Hub:Destroy()
+--============================ CLEANUP =========================================
+function Hub:Destroy(fromWindow)
     if self.destroyed then return end
     self.destroyed = true
     for _, c in ipairs(self.connections) do pcall(function() c:Disconnect() end) end
     if self.origNamecall then
         pcall(function() hookmetamethod(game, "__namecall", self.origNamecall) end)
     end
-    if ui.gui then pcall(function() ui.gui:Destroy() end) end
+    if not fromWindow and self.Window and type(self.Window.Unload) == "function" then
+        pcall(function() self.Window:Unload() end)
+    end
     if GENV.GrowWingsHub == self then GENV.GrowWingsHub = nil end
 end
 
-Hub:say("Grow Wings Hub loaded · Safe Mode skips " .. tostring(GUARD.MinRarity or "Cosmic") .. "+", "ok")
-return Hub
+--============================ REFRESH =========================================
+local function refreshUi()
+    farmPhase:UpdateName("Phase: " .. tostring(Hub.phase))
+    local s = Hub.Stats
+    farmStats:UpdateName(string.format("Caught %d · Delivered %d · Refused %d · Attempts %d",
+        s.Caught, s.Delivered, s.Refused, s.Attempts))
+    local t = Hub.target
+    farmTarget:UpdateName("Target: " .. (t and string.format("%s [%s%s]", tostring(t.name), tostring(t.rarity),
+        (t.mutation ~= "None") and ("+" .. tostring(t.mutation)) or "") or "none"))
+    farmSafety:UpdateName(string.format("Safe Mode %s · Height %s · Guard %s+",
+        Hub.Settings.SafeMode and "ON" or "OFF", tostring(Hub.Settings.HeightMode), tostring(GUARD.MinRarity or "Cosmic")))
+    local realSt = Hub.Real.Stamina
+    fServerStam:UpdateName(string.format("server Stamina: %s / %s",
+        tostring(math.floor(tonumber(realSt) or 0)), tostring(LP:GetAttribute("MaxStamina"))))
+    fServerState:UpdateName("server FlightState: " .. tostring(Hub.Real.FlightState or "?"))
+    fClientState:UpdateName(string.format("client sees FlightState: %s   Stamina: %s",
+        tostring(LP:GetAttribute("FlightState")),
+        tostring(math.floor(tonumber(LP:GetAttribute("Stamina")) or 0))))
+    local snap = Store.Snapshot
+    local st = snap and snap.Stats
+    fExh:UpdateName(string.format("Exhaustions %s · Drops %s · Catches %s",
+        tostring(st and st.Exhaustions), tostring(st and st.Drops), tostring(st and st.Catches)))
+    gKick:UpdateName(string.format("Kick %s · KickStrikes %s · StrikeSeconds %s · Enforce %s",
+        tostring(GUARD.Kick), tostring(GUARD.KickStrikes), tostring(GUARD.StrikeSeconds), tostring(GUARD.Enforce)))
+    gRarity:UpdateName(string.format("protected rarity: %s+ · StrikeRadius %.0f · Trust %.0fs/%.0f studs",
+        tostring(GUARD.MinRarity), tonumber(GUARD.StrikeRadius) or 0, tonumber(GUARD.TrustSeconds) or 0, tonumber(GUARD.TrustRadius) or 0))
+    gTaint:UpdateName(string.format("taint +%s · minOver %s · ratio %s · heal %s/%ss",
+        tostring(GUARD.TaintUp), tostring(GUARD.TaintMinOver), tostring(GUARD.TaintRatio), tostring(GUARD.TaintHealUp), tostring(GUARD.TaintHealSeconds)))
+    gLive:UpdateName(string.format("live: Stats.Strikes %s · Exhaustions %s · Drops %s",
+        tostring(st and st.Strikes), tostring(st and st.Exhaustions), tostring(st and st.Drops)))
+    gRefusal:UpdateName("last refusal: " .. (Hub.refusalAt > 0 and ("detected (total " .. Hub.Stats.Refused .. ")") or "none yet"))
+    local first = Hub.Log[1]
+    local second = Hub.Log[2]
+    farmLog:UpdateName(first and (tostring(first.text) .. (second and ("\n" .. tostring(second.text)) or "")) or "")
+end
+ui.refreshLog = function() pcall(refreshUi) end
 
+local refreshAcc = 0
+Hub.connections[#Hub.connections + 1] = RunService.Heartbeat:Connect(function(dt)
+    if Hub.destroyed then return end
+    refreshAcc = refreshAcc + dt
+    if refreshAcc < 0.25 then return end
+    refreshAcc = 0
+    pcall(refreshUi)
+end)
+
+pcall(refreshUi)
+Hub:say("Grow Wings Hub loaded · " .. (uiKind == "maclib" and "KeroMacLib UI" or "fallback UI")
+    .. " · Safe Mode skips " .. tostring(GUARD.MinRarity or "Cosmic") .. "+", "ok")
+return Hub
