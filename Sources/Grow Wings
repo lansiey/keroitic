@@ -1,0 +1,722 @@
+--==============================================================================
+-- Grow Wings! — Kero Hub (v1)
+-- Place 135213262003668 · Universe 10775233577
+-- Tabs: Farm (auto catch bird) · Flight (client stamina) · Guard (anti-cheat)
+--
+-- How catching works in this game:
+--   PetRender watches ReplicatedStorage.GrowWings.Runtime.Pets and fires
+--   Remotes.Catch:FireServer(petId) by itself the moment your HumanoidRootPart
+--   is inside Config.CatchRadiusFor(species, size) (+reach upgrades).
+--   So "auto catch" = get next to the best wild pet and let the game grab it.
+--   Caught pets are delivered when you stand in your own pen (HomeZone.PenFloor).
+--
+-- Stamina is SERVER authoritative (attributes Stamina / FlightState). The client
+-- only reads them. "Client Infinite Stamina" hides Exhausted from the local
+-- flight module; the server still marks you tired, drops carried pets and
+-- SkyHomes you back to the nest.
+--
+-- Anti-cheat: Config.CatchGuard (MinRarity = Cosmic, Kick = true, KickStrikes = 3,
+-- StrikeSeconds = 30, DataStore CatchGuardLog_v1). Safe Mode never targets it.
+--==============================================================================
+if not game:IsLoaded() then game.Loaded:Wait() end
+if game.PlaceId ~= 135213262003668 then
+    warn("[Grow Wings Hub] unsupported place " .. tostring(game.PlaceId))
+    return
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local LP = Players.LocalPlayer
+local PlayerGui = LP:WaitForChild("PlayerGui")
+
+local GW = ReplicatedStorage:WaitForChild("GrowWings", 20)
+if not GW then warn("[Grow Wings Hub] GrowWings folder missing") return end
+local Config = require(GW.Shared.Config)
+local Util = require(GW.Shared.Util)
+local Store = require(GW.Client.Store)
+local HomeZone = require(GW.Client.HomeZone)
+local Runtime = GW:WaitForChild("Runtime", 20)
+local PetsFolder = Runtime and Runtime:WaitForChild("Pets", 20)
+local Remotes = GW:WaitForChild("Remotes", 10)
+local CatchRemote = Remotes:WaitForChild("Catch", 10)
+
+local GENV = getgenv()
+if GENV.GrowWingsHub and type(GENV.GrowWingsHub.Destroy) == "function" then
+    pcall(GENV.GrowWingsHub.Destroy)
+end
+
+-- mutation multipliers keyed by name ("None" = 1, "Primordial" = 100 ...)
+local MUT_MULT = {}
+for _, m in pairs(Config.Mutations or {}) do
+    if type(m) == "table" and m.Name then
+        MUT_MULT[m.Name] = tonumber(m.Income or m.Mult) or 1
+    end
+end
+
+local GUARD = Config.CatchGuard or {}
+local GUARD_ORDER = 99
+do
+    local r = Config.Rarities[GUARD.MinRarity or "Cosmic"]
+    if r and r.Order then GUARD_ORDER = r.Order end
+end
+
+local PRIORITIES = { "Value", "Mutation", "Rarity", "Nearest" }
+local RARITY_FLOORS = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Any" }
+local HEIGHT_MODES = { "Low", "Mid", "Any" }
+local MODES = { "Teleport", "Step" }
+local INTERVALS = { 1, 2, 4, 8 }
+
+local Hub = {
+    Settings = {
+        AutoCatch = false,
+        AutoDeliver = true,
+        Priority = "Value",
+        RarityFloor = "Common",
+        SafeMode = true,
+        AllowGuarded = false,
+        HeightMode = "Low",
+        Mode = "Teleport",
+        Interval = 2,
+        ClientStamina = false,
+    },
+    Stats = { Caught = 0, Delivered = 0, Refused = 0, Attempts = 0, Skips = 0 },
+    Log = {},
+    Real = {},
+    phase = "idle",
+    target = nil,
+    nextAt = 0,
+    rescanAt = 0,
+    catchFiredAt = 0,
+    catchFiredFor = nil,
+    refusalAt = 0,
+    skipUntil = {},
+    connections = {},
+    ui = {},
+    destroyed = false,
+}
+GENV.GrowWingsHub = Hub
+
+function Hub:say(text, kind)
+    local line = string.format("[%s] %s", os.date("%H:%M:%S"), text)
+    table.insert(self.Log, 1, { text = line, kind = kind or "info" })
+    if #self.Log > 40 then table.remove(self.Log) end
+    if self.ui.refreshLog then self.ui.refreshLog() end
+end
+
+function Hub:character()
+    local c = LP.Character
+    if not c then return nil end
+    local h = c:FindFirstChild("HumanoidRootPart")
+    return c, h
+end
+
+function Hub:penPos()
+    local floor = HomeZone.PenFloor()
+    if floor then
+        local p = floor.Position
+        return Vector3.new(p.X, Config.World.GroundY + 3.2, p.Z)
+    end
+    return Vector3.new(0, Config.World.GroundY + 3.2, 0)
+end
+
+function Hub:bestY()
+    local y = LP:GetAttribute("BestY")
+    if type(y) == "number" then return y end
+    return 0
+end
+
+function Hub:maxY()
+    local mode = self.Settings.HeightMode
+    if mode == "Any" then return math.huge end
+    if mode == "Mid" then return 110 end
+    return 62 -- "Low": single-hop climbs stay cheap below the ThinAir step at 80
+end
+
+-- Estimated server stamina bill for a climb from hrp to pos
+function Hub:climbCost(pos, hrp)
+    local dy = pos.Y - hrp.Position.Y
+    if dy <= 0 then return 0 end
+    local thin = 1
+    if type(Config.ThinAirAt) == "function" then
+        local ok, t = pcall(Config.ThinAirAt, pos.Y)
+        if ok and type(t) == "number" then thin = t end
+    end
+    return dy * ((Config.Stamina and Config.Stamina.ClimbCostPerStud) or 1.667) * thin
+end
+
+function Hub:rarityOrder(name)
+    local r = Config.Rarities[name]
+    return r and r.Order or 1
+end
+
+function Hub:mutMult(name)
+    return MUT_MULT[name or "None"] or 1
+end
+
+function Hub:scanPets()
+    local list = {}
+    if not PetsFolder then return list end
+    local t = workspace:GetServerTimeNow()
+    for _, inst in ipairs(PetsFolder:GetChildren()) do
+        local ok, a = pcall(function() return inst:GetAttributes() end)
+        if ok and a then
+            local state = a.State
+            if state == "Wild" or state == "Dropped" then
+                local owner = a.OwnerUserId or 0
+                if owner == 0 or owner == LP.UserId then
+                    if not a.Roost then
+                        local sp = Config.Species[a.Species]
+                        if sp then
+                            local pos = Util.PetPosition(a, t)
+                            list[#list + 1] = {
+                                id = inst.Name, inst = inst, species = a.Species,
+                                name = sp.Name or a.Species,
+                                rarity = sp.Rarity, order = self:rarityOrder(sp.Rarity),
+                                mutation = a.Mutation or "None", mut = self:mutMult(a.Mutation),
+                                size = a.Size or 1, state = state, band = a.Band,
+                                pos = pos, droppedBy = a.DroppedBy,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
+--==============================================================================
+-- Attribute tracking (always records the REAL server values) + optional client
+-- side stamina spoof. Under live-reload this goes through STATE.namecallHook so
+-- reloads never stack hooks; standalone it falls back to hookmetamethod.
+--==============================================================================
+local TRACKED = { FlightState = true, Stamina = true, MaxStamina = true, CarryingPetId = true, BestY = true }
+
+local function readReal(name)
+    local ok, all = pcall(function() return LP:GetAttributes() end)
+    if ok and type(all) == "table" then return all[name] end
+    return nil
+end
+
+-- returns a replacement value, or nil to let the real call through
+local function onAttributeRead(self, name)
+    if self ~= LP or type(name) ~= "string" or not TRACKED[name] then return nil end
+    local raw = readReal(name)
+    if raw ~= nil then Hub.Real[name] = raw end
+    if Hub.Settings.ClientStamina and raw ~= nil then
+        if name == "FlightState" and raw == "Exhausted" then return "Flying" end
+        if name == "Stamina" or name == "MaxStamina" then return 999999 end
+    end
+    -- always hand back the real value so a leftover hook deeper in the chain
+    -- can never keep a stale spoof alive
+    return raw
+end
+
+local function onCatchFire(petId)
+    Hub.Stats.Attempts = Hub.Stats.Attempts + 1
+    Hub.catchFiredAt = os.clock()
+    Hub.catchFiredFor = tostring(petId)
+    local t = Hub.target
+    Hub.lastAttempt = t and { id = t.id, name = t.name, rarity = t.rarity, mutation = t.mutation, order = t.order } or nil
+end
+
+local prevNamecall
+prevNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    local method = getnamecallmethod()
+    if method == "GetAttribute" then
+        local sub = onAttributeRead(self, ...)
+        if sub ~= nil then return sub end
+    elseif method == "FireServer" and self == CatchRemote then
+        onCatchFire(...)
+    end
+    return prevNamecall(self, ...)
+end)
+Hub.origNamecall = prevNamecall
+
+-- Server notices (e.g. CatchGuard refusal text)
+local notifyRemote = Remotes:FindFirstChild("Notify")
+if notifyRemote then
+    Hub.connections[#Hub.connections + 1] = notifyRemote.OnClientEvent:Connect(function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+        local msg = table.concat(parts, " | ")
+        local low = string.lower(msg)
+        if low:find("slipped out") or low:find("removed") or low:find("teleport") or low:find("tired") then
+            Hub:say("server: " .. msg:sub(1, 110), "warn")
+        end
+    end)
+end
+
+--==============================================================================
+-- Targeting
+--==============================================================================
+function Hub:scorePet(pet, hrp)
+    local d = (pet.pos - hrp.Position).Magnitude
+    local pr = self.Settings.Priority
+    if pr == "Nearest" then return -d end
+    if pr == "Mutation" then return pet.mut * 10000 + pet.order * 100 + pet.size * 10 - d * 0.01 end
+    if pr == "Rarity" then return pet.order * 10000 + pet.mut * 100 + pet.size * 10 - d * 0.01 end
+    return pet.order * 1000 + pet.mut * 100 + pet.size * 10 - d * 0.01
+end
+
+function Hub:pickTarget(hrp)
+    local floorName = self.Settings.RarityFloor
+    local floorOrder = (floorName == "Any") and 1 or self:rarityOrder(floorName)
+    local allowGuarded = self.Settings.AllowGuarded and not self.Settings.SafeMode
+    local maxY = self:maxY()
+    local nowC = os.clock()
+    local best, bestScore
+    for _, pet in ipairs(self:scanPets()) do
+        local ok = true
+        if pet.order < floorOrder then ok = false end
+        if pet.order >= GUARD_ORDER and not allowGuarded then ok = false end
+        if pet.pos.Y > maxY then ok = false end
+        local su = self.skipUntil[pet.id]
+        if su and su > nowC then ok = false end
+        if ok then
+            local sc = self:scorePet(pet, hrp)
+            if not best or sc > bestScore then best, bestScore = pet, sc end
+        end
+    end
+    return best
+end
+
+--==============================================================================
+-- Farm step (called every Heartbeat)
+--==============================================================================
+function Hub:step(dt)
+    if self.destroyed then return end
+    -- poke the hook so Real table stays fresh
+    _ = LP:GetAttribute("FlightState")
+    _ = LP:GetAttribute("Stamina")
+    _ = LP:GetAttribute("CarryingPetId")
+
+    if not self.Settings.AutoCatch then
+        self.phase = "idle"
+        return
+    end
+    local _, hrp = self:character()
+    if not hrp then return end
+    local nowC = os.clock()
+    local carryId = LP:GetAttribute("CarryingPetId") or ""
+
+    -- refusal detection: PetRender fired Catch but the server did not grant the pet
+    if self.catchFiredFor and nowC - self.catchFiredAt > 0.8 and carryId == ""
+        and nowC - self.refusalAt > 1.0 then
+        local at = self.lastAttempt
+        if at then
+            self.Stats.Refused = self.Stats.Refused + 1
+            self.refusalAt = nowC
+            self.skipUntil[at.id] = nowC + 30
+            local guarded = (at.order or 0) >= GUARD_ORDER
+            self:say(string.format("server refused %s [%s%s]%s", at.name, at.rarity,
+                at.mutation ~= "None" and ("+" .. at.mutation) or "",
+                guarded and "  <-- GUARDED RARITY (strike risk)" or "  (exhausted / out of reach)"), "warn")
+            self.target = nil
+            self.catchFiredFor = nil
+            self.lastAttempt = nil
+            self.tpAt = nil
+            self.nextAt = nowC + math.max(1, tonumber(self.Settings.Interval) or 2)
+        end
+    end
+
+    -- carrying -> deliver
+    if carryId ~= "" then
+        if self.carryId ~= carryId then
+            self.carryId = carryId
+            self.carryAt = nowC
+            self.Stats.Caught = self.Stats.Caught + 1
+            self.target = nil
+            self.catchFiredFor = nil
+            self:say("caught " .. tostring(carryId), "ok")
+        end
+        if self.Settings.AutoDeliver then
+            hrp.CFrame = CFrame.new(self:penPos())
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            self.phase = "delivering " .. tostring(carryId)
+        else
+            self.phase = "carrying " .. tostring(carryId)
+        end
+        return
+    elseif self.carryId then
+        self.carryId = nil
+        self.Stats.Delivered = self.Stats.Delivered + 1
+        self.nextAt = nowC + (tonumber(self.Settings.Interval) or 2)
+        self:say(string.format("delivered. total caught %d", self.Stats.Caught), "ok")
+        self.phase = "delivered"
+        return
+    end
+
+    -- stamina gate: rest at the pen until the server stamina is healthy
+    local fs = self.Real.FlightState
+    local st = tonumber(self.Real.Stamina) or 0
+    local maxSt = tonumber(LP:GetAttribute("MaxStamina")) or 100
+    if fs == "Exhausted" or st <= 1 or st < maxSt * 0.6 then
+        hrp.CFrame = CFrame.new(self:penPos())
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        self.target = nil
+        self.tpAt = nil
+        self.phase = (st < 0) and string.format("stamina %.0f is negative - rejoin to reset", st)
+            or ((fs == "Exhausted") and "recovering (Exhausted)"
+                or string.format("recovering stamina %d/%d", math.floor(st), math.floor(maxSt)))
+        return
+    end
+
+    if nowC < self.nextAt then
+        self.phase = string.format("cooldown %.1fs", self.nextAt - nowC)
+        return
+    end
+
+    if not self.target or nowC >= self.rescanAt then
+        self.target = self:pickTarget(hrp)
+        self.rescanAt = nowC + 0.4
+    end
+    local t = self.target
+    if not t then
+        self.phase = "no target in range"
+        return
+    end
+    local a = t.inst:GetAttributes()
+    if a.State ~= "Wild" and a.State ~= "Dropped" then self.target = nil return end
+    local pos = Util.PetPosition(a, workspace:GetServerTimeNow())
+    t.pos = pos
+
+    -- never hop somewhere the climb would eat more than half of our stamina
+    local cost = self:climbCost(pos, hrp)
+    if cost > st * 0.5 then
+        self.skipUntil[t.id] = nowC + 15
+        self.target = nil
+        self.phase = string.format("skip %s (climb ~%d, stamina %d)", t.name, math.floor(cost), math.floor(st))
+        return
+    end
+
+    if self.Settings.Mode == "Step" then
+        local dist = (pos - hrp.Position).Magnitude
+        self.phase = string.format("walk %s [%s%s] %.0f studs", t.name, t.rarity,
+            t.mutation ~= "None" and ("+" .. t.mutation) or "", dist)
+        if dist > 2 then
+            local stepLen = math.min(dist, 140 * math.max(dt, 0.001))
+            hrp.CFrame = CFrame.new(hrp.Position + (pos - hrp.Position).Unit * stepLen)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end
+        return
+    end
+
+    -- Teleport mode: one hop at a time. The game's PetRender auto-fires Catch while
+    -- we are inside the pet's radius; if nothing happens in 0.9s we back off.
+    if not self.tpAt or self.tpTarget ~= t.id then
+        self.tpAt = nowC
+        self.tpTarget = t.id
+        hrp.CFrame = CFrame.new(pos)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        self.phase = string.format("hop %s [%s%s] %.0f studs", t.name, t.rarity,
+            t.mutation ~= "None" and ("+" .. t.mutation) or "", (pos - hrp.Position).Magnitude)
+    elseif nowC - self.tpAt > 0.9 then
+        self.skipUntil[t.id] = nowC + 20
+        self.target = nil
+        self.tpAt = nil
+        hrp.CFrame = CFrame.new(self:penPos())
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        self.phase = "no catch in 0.9s - back to nest"
+        self.nextAt = nowC + 0.6
+    end
+end
+
+Hub.connections[#Hub.connections + 1] = RunService.Heartbeat:Connect(function(dt)
+    local ok, err = pcall(function() Hub:step(dt) end)
+    if not ok then Hub.phase = "error: " .. tostring(err) end
+end)
+
+--==============================================================================
+-- UI
+--==============================================================================
+local C = {
+    bg = Color3.fromRGB(18, 20, 28),
+    panel = Color3.fromRGB(26, 29, 40),
+    row = Color3.fromRGB(35, 39, 53),
+    accent = Color3.fromRGB(124, 92, 255),
+    good = Color3.fromRGB(52, 199, 123),
+    warn = Color3.fromRGB(255, 176, 74),
+    bad = Color3.fromRGB(255, 84, 102),
+    text = Color3.fromRGB(236, 239, 246),
+    dim = Color3.fromRGB(148, 156, 178),
+}
+
+local function inst(cls, props, parent)
+    local o = Instance.new(cls)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+
+local function corner(o, r)
+    return inst("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+end
+
+local ui = Hub.ui
+ui.refreshers = {}
+
+local gui = inst("ScreenGui", { Name = "GrowWingsHub", ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true }, PlayerGui)
+ui.gui = gui
+
+local root = inst("Frame", { Name = "Main", Size = UDim2.new(0, 520, 0, 412),
+    Position = UDim2.new(0, 24, 0, 64), BackgroundColor3 = C.bg,
+    BackgroundTransparency = 0.03, BorderSizePixel = 0, ClipsDescendants = true }, gui)
+corner(root, 12)
+inst("UIStroke", { Color = C.accent, Transparency = 0.55, Thickness = 1 }, root)
+ui.root = root
+
+-- title bar (drag handle)
+local bar = inst("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.panel, BorderSizePixel = 0 }, root)
+inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 0), Size = UDim2.new(0, 320, 0, 34),
+    Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.accent, TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "GROW WINGS  ·  KERO HUB" }, bar)
+inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 250, 0, 0), Size = UDim2.new(0, 200, 0, 34),
+    Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Right,
+    Text = "RightShift to hide" }, bar)
+local closeBtn = inst("TextButton", { Position = UDim2.new(1, -30, 0, 7), Size = UDim2.new(0, 20, 0, 20),
+    BackgroundColor3 = C.bad, BorderSizePixel = 0, AutoButtonColor = false, Text = "X", Font = Enum.Font.GothamBold,
+    TextSize = 11, TextColor3 = C.text }, bar)
+corner(closeBtn, 5)
+
+-- dragging
+local dragStart, startPos, dragging = nil, nil, false
+bar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = root.Position
+    end
+end)
+Hub.connections[#Hub.connections + 1] = UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+Hub.connections[#Hub.connections + 1] = UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+
+-- tabs
+local TAB_Y = 34
+local TAB_H = 30
+local pages = {}
+local tabBtns = {}
+local function setTab(name)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(tabBtns) do b.BackgroundColor3 = (n == name) and C.accent or C.panel end
+    ui.currentTab = name
+end
+local function makeTab(name, index, total)
+    local w = 520 / total
+    local b = inst("TextButton", { Position = UDim2.new(0, (index - 1) * w, 0, TAB_Y), Size = UDim2.new(0, w, 0, TAB_H),
+        BackgroundColor3 = C.panel, BorderSizePixel = 0, AutoButtonColor = false, Text = name,
+        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text }, root)
+    b.MouseButton1Click:Connect(function() setTab(name) end)
+    tabBtns[name] = b
+    local page = inst("Frame", { Position = UDim2.new(0, 0, 0, TAB_Y + TAB_H), Size = UDim2.new(1, 0, 1, -(TAB_Y + TAB_H + 40)),
+        BackgroundTransparency = 1 }, root)
+    pages[name] = page
+    return page
+end
+
+local ROW_H = 26
+local function rowFrame(page, y, h)
+    local f = inst("Frame", { Position = UDim2.new(0, 12, 0, y), Size = UDim2.new(1, -24, 0, h or ROW_H),
+        BackgroundColor3 = C.row, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, page)
+    corner(f, 6)
+    return f
+end
+
+local function textIn(parent, x, y, w, h, text, color, size, bold, align)
+    return inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, x, 0, y),
+        Size = UDim2.new(0, w, 0, h), Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium,
+        TextSize = size or 13, TextColor3 = color or C.text, Text = text,
+        TextXAlignment = align or Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd }, parent)
+end
+
+local function makeToggle(page, y, title, getter, setter)
+    local r = rowFrame(page, y)
+    textIn(r, 10, 0, 330, ROW_H, title, C.text, 13)
+    local btn = inst("TextButton", { Position = UDim2.new(1, -86, 0, 2), Size = UDim2.new(0, 76, 0, 22),
+        BackgroundColor3 = C.dim, BorderSizePixel = 0, AutoButtonColor = false, Text = "" }, r)
+    corner(btn, 6)
+    local txt = inst("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
+        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text, Text = "OFF",
+        TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center }, btn)
+    local function refresh()
+        local on = getter()
+        btn.BackgroundColor3 = on and C.good or C.dim
+        txt.Text = on and "ON" or "OFF"
+    end
+    btn.MouseButton1Click:Connect(function()
+        setter(not getter())
+        refresh()
+        if ui.onToggle then ui.onToggle() end
+    end)
+    refresh()
+    table.insert(ui.refreshers, refresh)
+    return r
+end
+
+local function makeCycler(page, y, title, options, getter, setter, fmt)
+    local r = rowFrame(page, y)
+    textIn(r, 10, 0, 260, ROW_H, title, C.text, 13)
+    local btn = inst("TextButton", { Position = UDim2.new(1, -150, 0, 2), Size = UDim2.new(0, 140, 0, 22),
+        BackgroundColor3 = C.accent, BackgroundTransparency = 0.25, BorderSizePixel = 0, AutoButtonColor = false, Text = "" }, r)
+    corner(btn, 6)
+    local val = inst("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
+        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text,
+        TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center }, btn)
+    local function refresh()
+        local v = getter()
+        val.Text = fmt and fmt(v) or tostring(v)
+    end
+    btn.MouseButton1Click:Connect(function()
+        local cur = getter()
+        local idx = 1
+        for i, v in ipairs(options) do if v == cur then idx = i break end end
+        setter(options[idx % #options + 1])
+        refresh()
+    end)
+    refresh()
+    table.insert(ui.refreshers, refresh)
+    return r
+end
+
+local function makeInfo(page, y, h, color, size)
+    local r = rowFrame(page, y, h)
+    local l = inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 0),
+        Size = UDim2.new(1, -20, 1, 0), Font = Enum.Font.GothamMedium, TextSize = size or 12,
+        TextColor3 = color or C.dim, Text = "", TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center, TextWrapped = true }, r)
+    return l
+end
+
+--============================ FARM PAGE ======================================
+local farm = makeTab("Farm", 1, 3)
+makeToggle(farm, 8, "Auto Catch Bird", function() return Hub.Settings.AutoCatch end, function(v) Hub.Settings.AutoCatch = v; Hub:say("Auto Catch " .. (v and "ON" or "OFF")) end)
+makeToggle(farm, 38, "Auto Deliver Home", function() return Hub.Settings.AutoDeliver end, function(v) Hub.Settings.AutoDeliver = v end)
+makeCycler(farm, 68, "Priority", PRIORITIES, function() return Hub.Settings.Priority end, function(v) Hub.Settings.Priority = v end)
+makeCycler(farm, 98, "Rarity floor", RARITY_FLOORS, function() return Hub.Settings.RarityFloor end, function(v) Hub.Settings.RarityFloor = v end)
+makeToggle(farm, 128, "Safe Mode (never target Cosmic+)", function() return Hub.Settings.SafeMode end, function(v) Hub.Settings.SafeMode = v end)
+makeCycler(farm, 158, "Height budget", HEIGHT_MODES, function() return Hub.Settings.HeightMode end, function(v) Hub.Settings.HeightMode = v end,
+    function(v) return v == "Low" and "Y<=62" or (v == "Mid" and "Y<=110" or v) end)
+makeCycler(farm, 188, "Move mode", MODES, function() return Hub.Settings.Mode end, function(v) Hub.Settings.Mode = v end)
+makeCycler(farm, 218, "Catch interval", INTERVALS, function() return Hub.Settings.Interval end, function(v) Hub.Settings.Interval = v end,
+    function(v) return tostring(v) .. "s" end)
+local farmPhase = makeInfo(farm, 248, 22, C.text)
+local farmStats = makeInfo(farm, 274, 22, C.dim)
+
+--============================ FLIGHT PAGE ====================================
+local flight = makeTab("Flight", 2, 3)
+makeToggle(flight, 8, "Client Infinite Stamina (local only)", function() return Hub.Settings.ClientStamina end,
+    function(v)
+        Hub.Settings.ClientStamina = v
+        Hub:say(v and "client stamina spoof ON (server still enforces stamina!)" or "client stamina spoof OFF", v and "warn" or "info")
+    end)
+local fRealStam = makeInfo(flight, 38, ROW_H, C.text)
+local fRealState = makeInfo(flight, 68, ROW_H, C.text)
+local fClientState = makeInfo(flight, 98, ROW_H, C.dim)
+local fExh = makeInfo(flight, 128, ROW_H, C.dim)
+makeInfo(flight, 158, 110, C.warn, 12).Text =
+    "Why this is not real infinite stamina:\n" ..
+    "• Stamina, FlightState, Exhausted and carried pets are decided by the server from your movement (climb 1.667/stud x ThinAir, horizontal 0.28/stud).\n" ..
+    "• Spoofing GetAttribute only hides Exhausted from the local Flight module, so your wings keep working.\n" ..
+    "• The server still drops your carried pet on exhaustion and SkyHomes you back to the nest."
+
+--============================ GUARD PAGE =====================================
+local guard = makeTab("Guard", 3, 3)
+local gKick = makeInfo(guard, 8, ROW_H, C.text)
+local gRarity = makeInfo(guard, 38, ROW_H, C.text)
+local gTaint = makeInfo(guard, 68, ROW_H, C.dim)
+local gLive = makeInfo(guard, 98, ROW_H, C.text)
+makeToggle(guard, 128, "Allow guarded rarity (DANGER: kick/strike)", function() return Hub.Settings.AllowGuarded end,
+    function(v) Hub.Settings.AllowGuarded = v; if v then Hub:say("flagged rarity unlocked - CatchGuard will kick you", "warn") end end)
+makeInfo(guard, 158, 92, C.bad, 12).Text = string.format(
+    "CatchGuard kick message:\n\"%s\"\nStay below %s rarity or you risk a strike.",
+    tostring(GUARD.KickMessage or "?"), tostring(GUARD.MinRarity or "Cosmic"))
+local gRefusal = makeInfo(guard, 254, ROW_H, C.dim)
+
+--============================ FOOTER =========================================
+local footer = inst("Frame", { Position = UDim2.new(0, 0, 1, -40), Size = UDim2.new(1, 0, 0, 40),
+    BackgroundColor3 = C.panel, BorderSizePixel = 0 }, root)
+local footPhase = inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 0), Size = UDim2.new(1, -24, 0, 20),
+    Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "idle" }, footer)
+local footLog = inst("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 19), Size = UDim2.new(1, -24, 0, 20),
+    Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "" }, footer)
+ui.refreshLog = function()
+    local first = Hub.Log[1]
+    footLog.Text = first and first.text or ""
+    footLog.TextColor3 = (first and first.kind == "warn") and C.warn or ((first and first.kind == "ok") and C.good or C.dim)
+end
+
+--============================ REFRESH LOOP ===================================
+table.insert(ui.refreshers, function()
+    farmPhase.Text = "phase: " .. tostring(Hub.phase)
+    local s = Hub.Stats
+    farmStats.Text = string.format("caught %d · delivered %d · refused %d · attempts %d", s.Caught, s.Delivered, s.Refused, s.Attempts)
+    local realSt = Hub.Real.Stamina
+    fRealStam.Text = string.format("server Stamina: %s / %s", tostring(math.floor(tonumber(realSt) or 0)), tostring(LP:GetAttribute("MaxStamina")))
+    fRealState.Text = "server FlightState: " .. tostring(Hub.Real.FlightState or "?")
+    fClientState.Text = "client sees FlightState: " .. tostring(LP:GetAttribute("FlightState")) .. "   Stamina: " .. tostring(math.floor(tonumber(LP:GetAttribute("Stamina")) or 0))
+    local snap = Store.Snapshot
+    local stats = snap and snap.Stats
+    fExh.Text = string.format("Exhaustions %s · Drops %s · Catches %s", tostring(stats and stats.Exhaustions), tostring(stats and stats.Drops), tostring(stats and stats.Catches))
+    gKick.Text = string.format("Kick %s · KickStrikes %s · StrikeSeconds %s · Enforce %s", tostring(GUARD.Kick), tostring(GUARD.KickStrikes), tostring(GUARD.StrikeSeconds), tostring(GUARD.Enforce))
+    gRarity.Text = string.format("protected rarity: %s+ · StrikeRadius %.0f · Trust %.0fs/%.0f studs", tostring(GUARD.MinRarity), tonumber(GUARD.StrikeRadius) or 0, tonumber(GUARD.TrustSeconds) or 0, tonumber(GUARD.TrustRadius) or 0)
+    gTaint.Text = string.format("taint +%s · minOver %s · ratio %s · heal %s/%ss", tostring(GUARD.TaintUp), tostring(GUARD.TaintMinOver), tostring(GUARD.TaintRatio), tostring(GUARD.TaintHealUp), tostring(GUARD.TaintHealSeconds))
+    gLive.Text = string.format("live: Stats.Strikes %s · Exhaustions %s · Drops %s", tostring(stats and stats.Strikes), tostring(stats and stats.Exhaustions), tostring(stats and stats.Drops))
+    gRefusal.Text = "last refusal: " .. (Hub.refusalAt > 0 and ("detected (total " .. Hub.Stats.Refused .. ")") or "none yet")
+    footPhase.Text = tostring(Hub.phase)
+end)
+
+ui.refreshLog()
+setTab("Farm")
+
+-- keybind: RightShift hides / shows the window
+Hub.connections[#Hub.connections + 1] = UserInputService.InputBegan:Connect(function(input, processed)
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        ui.root.Visible = not ui.root.Visible
+    end
+end)
+closeBtn.MouseButton1Click:Connect(function() ui.root.Visible = false end)
+
+local refreshAcc = 0
+Hub.connections[#Hub.connections + 1] = RunService.Heartbeat:Connect(function(dt)
+    if Hub.destroyed then return end
+    refreshAcc = refreshAcc + dt
+    if refreshAcc < 0.15 then return end
+    refreshAcc = 0
+    for _, fn in ipairs(ui.refreshers) do pcall(fn) end
+    if Hub.stepUi then Hub.stepUi() end
+end)
+
+--==============================================================================
+-- Cleanup
+--==============================================================================
+function Hub:Destroy()
+    if self.destroyed then return end
+    self.destroyed = true
+    for _, c in ipairs(self.connections) do pcall(function() c:Disconnect() end) end
+    if self.origNamecall then
+        pcall(function() hookmetamethod(game, "__namecall", self.origNamecall) end)
+    end
+    if ui.gui then pcall(function() ui.gui:Destroy() end) end
+    if GENV.GrowWingsHub == self then GENV.GrowWingsHub = nil end
+end
+
+Hub:say("Grow Wings Hub loaded · Safe Mode skips " .. tostring(GUARD.MinRarity or "Cosmic") .. "+", "ok")
+return Hub
+
