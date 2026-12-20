@@ -35,6 +35,7 @@ AimBone = "Head",
 AimPriority = "Crosshair",
 AimTeamCheck = true,
 AimVisibleOnly = false,
+AutoExecute = false,
 },
 Stats = { Targets = 0, Enemies = 0, Teammates = 0, OnScreen = 0 },
 Log = {},
@@ -1109,6 +1110,174 @@ end
 return 1
 end
 local st = Hub.Settings
+local SESSION = {
+File = "Dropzone.luau",
+ConfigFile = "Kromede/Dropzone/config.json",
+CacheFile = "Kromede/AutoExecute/Dropzone.luau",
+ArmedJob = nil,
+LastError = nil,
+}
+Hub.Session = SESSION
+local AUTO_BOOT = [==[
+if not game:IsLoaded() then game.Loaded:Wait() end
+local CFG = "Kromede/Dropzone/config.json"
+local enabled = true
+local okC, cfg = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(CFG)) end)
+if okC and type(cfg) == "table" and cfg.AutoExecute == false then enabled = false end
+if not enabled then return end
+local source
+if type(readfile) == "function" then
+for _, path in ipairs({ "Dropzone.luau", "Kromede/AutoExecute/Dropzone.luau" }) do
+local okR, src = pcall(readfile, path)
+if okR and type(src) == "string" and #src > 1000 then source = src; break end
+end
+end
+if source then
+local fn = loadstring(source, "=Dropzone")
+if fn then pcall(fn) end
+end
+local env = (type(getgenv) == "function" and getgenv()) or {}
+local sy = rawget(env, "syn")
+local fl = rawget(env, "fluxus")
+local q = rawget(env, "queue_on_teleport") or rawget(env, "queue_on_tp") or rawget(env, "queueontp") or rawget(env, "queueonteleport")
+or (type(sy) == "table" and sy.queue_on_teleport) or (type(fl) == "table" and fl.queue_on_teleport)
+if type(q) == "function" and type(BOOT) == "string" then
+pcall(q, "local BOOT=" .. string.format("%q", BOOT) .. "\n" .. BOOT)
+end
+]==]
+local function queueApi()
+local env = (type(getgenv) == "function" and getgenv()) or {}
+local sy = rawget(env, "syn")
+local fl = rawget(env, "fluxus")
+local api = rawget(env, "queue_on_teleport") or rawget(env, "queue_on_tp")
+or rawget(env, "queueontp") or rawget(env, "queueonteleport")
+or (type(sy) == "table" and sy.queue_on_teleport)
+or (type(fl) == "table" and fl.queue_on_teleport)
+if type(api) ~= "function" and type(_G) == "table" then
+api = rawget(_G, "queue_on_teleport") or rawget(_G, "queue_on_tp")
+or rawget(_G, "queueontp") or rawget(_G, "queueonteleport")
+end
+return api
+end
+local function writeSessionConfig(enabled)
+pcall(function()
+if type(writefile) ~= "function" then return end
+local HttpService = game:GetService("HttpService")
+if type(makefolder) == "function" and type(isfolder) == "function" then
+for _, dir in ipairs({ "Kromede", "Kromede/Dropzone", "Kromede/AutoExecute" }) do
+local okF, exists = pcall(isfolder, dir)
+if not (okF and exists) then pcall(makefolder, dir) end
+end
+end
+local cfg = {}
+if type(readfile) == "function" then
+local okR, raw = pcall(readfile, SESSION.ConfigFile)
+if okR and type(raw) == "string" then
+local okD, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+if okD and type(decoded) == "table" then cfg = decoded end
+end
+end
+cfg.AutoExecute = enabled == true
+writefile(SESSION.ConfigFile, HttpService:JSONEncode(cfg))
+if enabled and type(readfile) == "function" then
+for _, name in ipairs({ SESSION.File, "Kromede/AutoExecute/Dropzone.luau" }) do
+local okR, src = pcall(readfile, name)
+if okR and type(src) == "string" and #src > 1000 then
+pcall(writefile, SESSION.CacheFile, src)
+break
+end
+end
+end
+end)
+end
+function SESSION.arm()
+if not Hub.Settings.AutoExecute then
+SESSION.LastError = nil
+return false
+end
+if SESSION.ArmedJob == game.JobId then return true end
+local api = queueApi()
+if type(api) ~= "function" then
+SESSION.LastError = "queue_on_teleport unavailable"
+return false
+end
+writeSessionConfig(true)
+local loader = "local BOOT=" .. string.format("%q", AUTO_BOOT) .. "\n" .. AUTO_BOOT
+local ok, err = pcall(api, loader)
+if not ok then
+SESSION.LastError = "queue failed: " .. tostring(err)
+return false
+end
+SESSION.ArmedJob = game.JobId
+SESSION.LastError = nil
+return true
+end
+local sessionLabel = nil
+local function refreshSessionUi()
+if not sessionLabel then return end
+local text
+if not st.AutoExecute then
+text = "Auto exec: off"
+elseif SESSION.LastError then
+text = "Auto exec: " .. tostring(SESSION.LastError)
+elseif SESSION.ArmedJob ~= nil and SESSION.ArmedJob == game.JobId then
+text = "Auto exec: queued for next teleport / rejoin"
+else
+text = "Auto exec: not queued yet"
+end
+sessionLabel:UpdateName(text)
+end
+pcall(function()
+if type(readfile) ~= "function" then return end
+local okR, raw = pcall(readfile, SESSION.ConfigFile)
+if okR and type(raw) == "string" then
+local okD, cfg = pcall(function() return game:GetService("HttpService"):JSONDecode(raw) end)
+if okD and type(cfg) == "table" and cfg.AutoExecute == true then
+st.AutoExecute = true
+end
+end
+end)
+local settingsTab = nil
+pcall(function()
+if type(window.GetSettingsTab) == "function" then settingsTab = window:GetSettingsTab() end
+end)
+if settingsTab and type(settingsTab.Section) == "function" then
+local sess = settingsTab:Section({ Name = "Session", Side = "Left" })
+if sess then
+if type(sess.Header) == "function" then sess:Header({ Text = "Session" }) end
+sess:Toggle({
+Name = "Auto execute (queue on teleport)", Default = st.AutoExecute,
+Callback = function(v)
+st.AutoExecute = v == true
+if v then
+local ok = SESSION.arm()
+Hub:say("Auto Execute ON" .. (ok and " (queued for next teleport)" or (" - " .. tostring(SESSION.LastError))))
+else
+SESSION.ArmedJob = nil
+SESSION.LastError = nil
+writeSessionConfig(false)
+Hub:say("Auto Execute OFF")
+end
+pcall(refreshSessionUi)
+end,
+})
+sessionLabel = sess:Label({ Text = "Auto exec: off" })
+sess:Label({ Text = "Queues queue_on_teleport so Dropzone.luau loads again after every teleport / rejoin. Keep the script at Dropzone.luau in your executor workspace." })
+end
+end
+if st.AutoExecute then
+task.spawn(function()
+task.wait(0.5)
+pcall(SESSION.arm)
+pcall(refreshSessionUi)
+end)
+end
+if LP.OnTeleport then
+Hub.connections[#Hub.connections + 1] = LP.OnTeleport:Connect(function()
+SESSION.ArmedJob = nil
+if Hub.Settings.AutoExecute then pcall(SESSION.arm) end
+end)
+end
 local tabGroup = window:TabGroup()
 local espTab = tabGroup:Tab({ Name = "ESP" })
 local espLeft = espTab:Section({ Side = "Left" })
@@ -1221,8 +1390,10 @@ refreshAcc = refreshAcc + dt
 if refreshAcc < 0.2 then return end
 refreshAcc = 0
 pcall(refreshUi)
+pcall(refreshSessionUi)
 end)
 pcall(refreshUi)
+pcall(refreshSessionUi)
 function Hub:Destroy(fromWindow)
 if self.destroyed then return end
 self.destroyed = true
