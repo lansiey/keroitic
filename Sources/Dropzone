@@ -1,0 +1,1242 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
+if game.GameId ~= 10769850944 and game.PlaceId ~= 97410220632721 and game.PlaceId ~= 116409709288055 then
+warn("[Dropzone Hub] unsupported game " .. tostring(game.GameId) .. " place " .. tostring(game.PlaceId))
+return
+end
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LP = Players.LocalPlayer
+local GENV = getgenv()
+if GENV.DropzoneHub and type(GENV.DropzoneHub.Destroy) == "function" then
+pcall(function() GENV.DropzoneHub:Destroy() end)
+end
+local AIM_ACTIVATION = { "Hold key", "Always" }
+local AIM_BONES = { "Head", "Torso", "Auto" }
+local AIM_PRIORITIES = { "Crosshair", "Distance", "Lowest HP" }
+local Hub = {
+Settings = {
+ESP = true,
+Box = true,
+Name = true,
+Distance = true,
+HealthBar = true,
+IncludeTeammates = false,
+ESPMaxDist = 800,
+Aim = false,
+AimActive = "Hold key",
+AimKey = Enum.KeyCode.E,
+AimFOV = 150,
+DrawFOV = true,
+AimSmooth = 2,
+AimMaxDist = 400,
+AimBone = "Head",
+AimPriority = "Crosshair",
+AimTeamCheck = true,
+AimVisibleOnly = false,
+},
+Stats = { Targets = 0, Enemies = 0, Teammates = 0, OnScreen = 0 },
+Log = {},
+connections = {},
+ui = {},
+destroyed = false,
+}
+function Hub:say(text, kind)
+local line = string.format("[%s] %s", os.date("%H:%M:%S"), text)
+table.insert(self.Log, 1, { text = line, kind = kind or "info" })
+if #self.Log > 30 then table.remove(self.Log) end
+end
+GENV.DropzoneHub = Hub
+local camSvc = nil
+local camSvcErr = nil
+do
+local ok, res = pcall(function()
+for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+if d:IsA("ModuleScript") and d.Name == "CameraClientService" then
+local ok2, t = pcall(require, d)
+if ok2 and type(t) == "table" and type(t.setViewAngles) == "function" then
+return t
+end
+camSvcErr = tostring(t)
+end
+end
+end)
+if ok then
+camSvc = res
+if not camSvc then camSvcErr = camSvcErr or "CameraClientService not found" end
+else
+camSvcErr = tostring(res)
+end
+end
+Hub.camSvc = camSvc
+local function guiParent()
+if type(gethui) == "function" then
+local ok, h = pcall(gethui)
+if ok and h then return h end
+end
+return game:GetService("CoreGui")
+end
+local function sweepGuis()
+for _, root in ipairs({ guiParent(), game:GetService("CoreGui"), LP:FindFirstChild("PlayerGui") }) do
+if root then
+for _, c in ipairs(root:GetChildren()) do
+if c.Name == "DropzoneESP" or c.Name == "DropzoneFOV" then
+pcall(function() c:Destroy() end)
+end
+end
+end
+end
+end
+sweepGuis()
+Hub.sweepGuis = sweepGuis
+local MACLIB_URLS = {
+"https://raw.githubusercontent.com/lansiey/keroitic/main/KeroMacLib.luau",
+"https://cdn.jsdelivr.net/gh/lansiey/keroitic@main/KeroMacLib.luau",
+}
+local MACLIB_CACHE_DIR = "Kromede"
+local MACLIB_CACHE = "Kromede/maclib_v2.luau"
+local MACLIB_MIN_SIZE = 10000
+local function readMacLibCache()
+local okI, isf = pcall(function() return type(isfile) == "function" and type(readfile) == "function" and isfile(MACLIB_CACHE) end)
+if not (okI and isf) then return nil end
+local ok, cached = pcall(readfile, MACLIB_CACHE)
+if ok and type(cached) == "string" and #cached >= MACLIB_MIN_SIZE then return cached end
+return nil
+end
+local function writeMacLibCache(source)
+if type(source) ~= "string" or #source < MACLIB_MIN_SIZE then return end
+if type(writefile) ~= "function" then return end
+pcall(function()
+if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(MACLIB_CACHE_DIR) then
+pcall(makefolder, MACLIB_CACHE_DIR)
+end
+writefile(MACLIB_CACHE, source)
+end)
+end
+local function resolveHttpRequestFn()
+local fn
+if pcall(function() fn = request end) and type(fn) == "function" then return fn end
+fn = nil
+if pcall(function() fn = http_request end) and type(fn) == "function" then return fn end
+return nil
+end
+local function fetchMacLibRemote()
+for _, url in ipairs(MACLIB_URLS) do
+local okGet, body = pcall(function()
+if type(game.HttpGet) ~= "function" then error("no HttpGet") end
+return game:HttpGet(url)
+end)
+if okGet and type(body) == "string" and #body >= MACLIB_MIN_SIZE then return body, url end
+local fn = resolveHttpRequestFn()
+if fn then
+local okReq, res = pcall(function()
+local response = fn({ Url = url, Method = "GET" })
+if type(response) == "table" then return response.Body or response.body end
+return response
+end)
+if okReq and type(res) == "string" and #res >= MACLIB_MIN_SIZE then return res, url end
+end
+end
+return nil
+end
+local function tryBuildFactory(source)
+if type(source) ~= "string" then return nil, nil, "no source" end
+if type(loadstring) ~= "function" then return nil, nil, "loadstring unavailable" end
+local chunk, reason = loadstring(source, "=KromedeMacLib")
+if not chunk then return nil, nil, "compile: " .. tostring(reason) end
+local okChunk, factory = pcall(chunk)
+if not okChunk then return nil, nil, "init: " .. tostring(factory) end
+if type(factory) ~= "function" then return nil, nil, "invalid factory" end
+local okLib, lib = pcall(factory)
+if not okLib then return nil, nil, "library: " .. tostring(lib) end
+if type(lib) ~= "table" or type(lib.Window) ~= "function" then return nil, nil, "library has no Window" end
+return factory, lib
+end
+local function loadMacLib(fresh)
+if not fresh then
+local existing = shared.__KromedeMacLibFactory
+if type(existing) == "function" then
+local okLib, lib = pcall(existing)
+if okLib and type(lib) == "table" and type(lib.Window) == "function" then return lib end
+shared.__KromedeMacLibFactory = nil
+end
+end
+local reason
+local cached = readMacLibCache()
+if cached then
+local factory, lib, err = tryBuildFactory(cached)
+if factory then
+shared.__KromedeMacLibFactory = factory
+return lib
+end
+reason = "cache " .. tostring(err)
+end
+local source, origin = fetchMacLibRemote()
+if source then
+local factory, lib, err = tryBuildFactory(source)
+if factory then
+writeMacLibCache(source)
+shared.__KromedeMacLibFactory = factory
+return lib
+end
+reason = tostring(origin) .. " " .. tostring(err)
+else
+reason = tostring(reason or "no cache") .. "; GitHub download failed"
+end
+error("KeroMacLib unavailable: " .. tostring(reason), 0)
+end
+local function macLibGuiAttached()
+local roots = {}
+pcall(function() if type(gethui) == "function" then local h = gethui(); if h then roots[#roots + 1] = h end end end)
+pcall(function() roots[#roots + 1] = game:GetService("CoreGui") end)
+pcall(function()
+local pg = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+if pg then roots[#roots + 1] = pg end
+end)
+for _, root in ipairs(roots) do
+local ok, gui = pcall(function() return root:FindFirstChild("__KromedeMacLibGui") end)
+if ok and gui and gui:IsA("ScreenGui") then
+local okKids, count = pcall(function() return #gui:GetChildren() end)
+if okKids and count > 0 then return true end
+end
+end
+return false
+end
+local function createUiWindow(settings)
+local lastErr = "unknown error"
+for attempt = 1, 2 do
+if shared.__KromedeMacLibForceFallback == true then lastErr = "fallback forced"; break end
+local ok, lib = pcall(loadMacLib, attempt > 1)
+if ok and type(lib) == "table" then
+local okWin, win = pcall(function() return lib:Window(settings) end)
+if okWin and type(win) == "table" then
+task.wait(0.15)
+if macLibGuiAttached() then return win, "maclib" end
+lastErr = "MacLib window did not attach a ScreenGui"
+pcall(function() if type(win.Unload) == "function" then win:Unload() end end)
+shared.__KromedeMacLibFactory = nil
+else
+lastErr = tostring(win)
+end
+else
+lastErr = tostring(lib)
+end
+end
+return nil, lastErr
+end
+local function createFallbackWindow(settings)
+settings = settings or {}
+local PlayersService = game:GetService("Players")
+local playerGui = PlayersService.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+or PlayersService.LocalPlayer:WaitForChild("PlayerGui", 5)
+if not playerGui then return nil end
+local UIS = game:GetService("UserInputService")
+local oldGui = playerGui:FindFirstChild("KromedeDropzone")
+if oldGui then oldGui:Destroy() end
+local gui = Instance.new("ScreenGui")
+gui.Name = "KromedeDropzone"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 99999
+gui.Parent = playerGui
+local frame = Instance.new("Frame")
+frame.Name = "Window"
+frame.AnchorPoint = Vector2.new(0.5, 0.5)
+frame.Position = UDim2.fromScale(0.5, 0.5)
+frame.Size = settings.Size or UDim2.fromOffset(720, 480)
+frame.BackgroundColor3 = Color3.fromRGB(20, 18, 32)
+frame.BorderSizePixel = 0
+frame.Parent = gui
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 12)
+corner.Parent = frame
+local title = Instance.new("TextLabel")
+title.BackgroundTransparency = 1
+title.Position = UDim2.fromOffset(16, 0)
+title.Size = UDim2.new(1, -250, 0, 40)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = tostring(settings.Title or "Kromede") .. (settings.Subtitle and (" | " .. tostring(settings.Subtitle)) or "")
+title.Parent = frame
+local closeBtn = Instance.new("TextButton")
+closeBtn.AnchorPoint = Vector2.new(1, 0)
+closeBtn.Position = UDim2.new(1, -12, 0, 8)
+closeBtn.Size = UDim2.fromOffset(28, 24)
+closeBtn.BackgroundColor3 = Color3.fromRGB(46, 38, 74)
+closeBtn.BorderSizePixel = 0
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Text = "x"
+closeBtn.TextColor3 = Color3.fromRGB(230, 226, 255)
+closeBtn.Parent = frame
+local tabBar = Instance.new("Frame")
+tabBar.Position = UDim2.fromOffset(180, 8)
+tabBar.Size = UDim2.new(1, -230, 0, 24)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = frame
+local tabList = Instance.new("UIListLayout")
+tabList.FillDirection = Enum.FillDirection.Horizontal
+tabList.Padding = UDim.new(0, 6)
+tabList.Parent = tabBar
+local body = Instance.new("Frame")
+body.Position = UDim2.fromOffset(12, 44)
+body.Size = UDim2.new(1, -24, 1, -56)
+body.BackgroundTransparency = 1
+body.Parent = frame
+local unloadedCallbacks = {}
+local unloaded = false
+local window = { Settings = settings }
+local pages, tabButtons, tabCount = {}, {}, 0
+local function showTab(name)
+for n, page in pairs(pages) do page.Visible = (n == name) end
+for n, b in pairs(tabButtons) do
+b.BackgroundColor3 = (n == name) and Color3.fromRGB(124, 92, 255) or Color3.fromRGB(52, 46, 84)
+end
+end
+local function newSection(page, side)
+local col = Instance.new("Frame")
+col.Name = tostring(side or "Left") .. "Column"
+col.BackgroundColor3 = Color3.fromRGB(28, 25, 45)
+col.BorderSizePixel = 0
+col.Position = side == "Right" and UDim2.fromScale(0.5, 0) or UDim2.fromScale(0, 0)
+col.Size = UDim2.new(0.5, -6, 1, 0)
+col.Parent = page
+local c = Instance.new("UICorner")
+c.CornerRadius = UDim.new(0, 10)
+c.Parent = col
+local pad = Instance.new("UIPadding")
+pad.PaddingLeft = UDim.new(0, 10)
+pad.PaddingRight = UDim.new(0, 10)
+pad.PaddingTop = UDim.new(0, 10)
+pad.PaddingBottom = UDim.new(0, 10)
+pad.Parent = col
+local list = Instance.new("UIListLayout")
+list.SortOrder = Enum.SortOrder.LayoutOrder
+list.Padding = UDim.new(0, 6)
+list.Parent = col
+local order = 0
+local function nextOrder() order = order + 1; return order end
+local function mkLabel(text, size, bold, color)
+local l = Instance.new("TextLabel")
+l.BackgroundTransparency = 1
+l.LayoutOrder = nextOrder()
+l.Size = UDim2.new(1, 0, 0, 0)
+l.AutomaticSize = Enum.AutomaticSize.Y
+l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+l.TextSize = size or 12
+l.TextColor3 = color or Color3.fromRGB(225, 222, 245)
+l.TextXAlignment = Enum.TextXAlignment.Left
+l.TextWrapped = true
+l.Text = text or ""
+l.Parent = col
+return l
+end
+local section = {}
+function section:Header(o)
+local l = mkLabel(tostring((o or {}).Text or ""), 14, true, Color3.fromRGB(255, 255, 255))
+return { UpdateName = function(_, t) l.Text = tostring(t) end }
+end
+function section:Label(o)
+local l = mkLabel(tostring((o or {}).Text or ""), 12, false)
+return { UpdateName = function(_, t) l.Text = tostring(t) end }
+end
+function section:Toggle(o)
+o = o or {}
+local state = o.Default == true
+local row = Instance.new("Frame")
+row.BackgroundColor3 = Color3.fromRGB(38, 33, 62)
+row.BorderSizePixel = 0
+row.Size = UDim2.new(1, 0, 0, 34)
+row.LayoutOrder = nextOrder()
+row.Parent = col
+local rcn = Instance.new("UICorner"); rcn.CornerRadius = UDim.new(0, 8); rcn.Parent = row
+local nameLbl = Instance.new("TextLabel")
+nameLbl.BackgroundTransparency = 1
+nameLbl.Position = UDim2.fromOffset(8, 0)
+nameLbl.Size = UDim2.new(1, -70, 1, 0)
+nameLbl.Font = Enum.Font.Gotham
+nameLbl.TextSize = 12
+nameLbl.TextColor3 = Color3.fromRGB(235, 232, 250)
+nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nameLbl.Text = tostring(o.Name or "")
+nameLbl.Parent = row
+local btn = Instance.new("TextButton")
+btn.AnchorPoint = Vector2.new(1, 0.5)
+btn.Position = UDim2.new(1, -6, 0.5, 0)
+btn.Size = UDim2.fromOffset(48, 22)
+btn.BorderSizePixel = 0
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 11
+btn.Parent = row
+local bcn = Instance.new("UICorner"); bcn.CornerRadius = UDim.new(0, 11); bcn.Parent = btn
+local api = { Kind = "Toggle", Settings = o }
+local function paint()
+btn.Text = state and "ON" or "OFF"
+btn.BackgroundColor3 = state and Color3.fromRGB(124, 92, 255) or Color3.fromRGB(66, 60, 98)
+btn.TextColor3 = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(190, 186, 215)
+end
+local function set(v, fire)
+state = v == true
+paint()
+if fire and type(o.Callback) == "function" then pcall(o.Callback, state) end
+end
+paint()
+btn.MouseButton1Click:Connect(function() set(not state, true) end)
+function api:UpdateState(v) set(v, true) end
+function api:GetState() return state end
+function api:UpdateName(t) nameLbl.Text = tostring(t) end
+return api
+end
+function section:Dropdown(o)
+o = o or {}
+local options = o.Options or {}
+local index = tonumber(o.Default) or 1
+if index < 1 or index > math.max(1, #options) then index = 1 end
+local row = Instance.new("Frame")
+row.BackgroundColor3 = Color3.fromRGB(38, 33, 62)
+row.BorderSizePixel = 0
+row.Size = UDim2.new(1, 0, 0, 46)
+row.LayoutOrder = nextOrder()
+row.Parent = col
+local rcn = Instance.new("UICorner"); rcn.CornerRadius = UDim.new(0, 8); rcn.Parent = row
+local nameLbl = Instance.new("TextLabel")
+nameLbl.BackgroundTransparency = 1
+nameLbl.Position = UDim2.fromOffset(8, 2)
+nameLbl.Size = UDim2.new(1, -16, 0, 16)
+nameLbl.Font = Enum.Font.Gotham
+nameLbl.TextSize = 11
+nameLbl.TextColor3 = Color3.fromRGB(170, 166, 205)
+nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nameLbl.Text = tostring(o.Name or "")
+nameLbl.Parent = row
+local btn = Instance.new("TextButton")
+btn.Position = UDim2.fromOffset(8, 20)
+btn.Size = UDim2.new(1, -16, 0, 22)
+btn.BackgroundColor3 = Color3.fromRGB(52, 46, 84)
+btn.BorderSizePixel = 0
+btn.Font = Enum.Font.GothamMedium
+btn.TextSize = 11
+btn.TextColor3 = Color3.fromRGB(240, 237, 255)
+btn.TextXAlignment = Enum.TextXAlignment.Left
+btn.Text = tostring(options[index] or "")
+btn.Parent = row
+local bcn = Instance.new("UICorner"); bcn.CornerRadius = UDim.new(0, 6); bcn.Parent = btn
+local api = { Kind = "Dropdown", Settings = o }
+local function select(newIndex, silent)
+if #options == 0 then return end
+index = ((newIndex - 1) % #options) + 1
+btn.Text = tostring(options[index])
+if not silent and type(o.Callback) == "function" then pcall(o.Callback, options[index]) end
+end
+btn.MouseButton1Click:Connect(function() select(index + 1, false) end)
+function api:UpdateSelection(text, silent)
+for i, opt in ipairs(options) do
+if opt == text or tostring(opt) == tostring(text) then select(i, silent == true); return end
+end
+end
+function api:GetState() return options[index] end
+function api:UpdateName(t) nameLbl.Text = tostring(t) end
+return api
+end
+function section:Button(o)
+o = o or {}
+local btn = Instance.new("TextButton")
+btn.LayoutOrder = nextOrder()
+btn.Size = UDim2.new(1, 0, 0, 30)
+btn.BackgroundColor3 = Color3.fromRGB(124, 92, 255)
+btn.BorderSizePixel = 0
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 12
+btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+btn.Text = tostring(o.Name or "Button")
+btn.Parent = col
+local bcn = Instance.new("UICorner"); bcn.CornerRadius = UDim.new(0, 8); bcn.Parent = btn
+btn.MouseButton1Click:Connect(function()
+if type(o.Callback) == "function" then pcall(o.Callback) end
+end)
+local api = { Kind = "Button", Settings = o }
+function api:UpdateName(t) btn.Text = tostring(t) end
+return api
+end
+function section:Slider(o)
+o = o or {}
+local minV = tonumber(o.Minimum or o.Min) or 0
+local maxV = tonumber(o.Maximum or o.Max) or 100
+local value = math.clamp(tonumber(o.Default) or minV, minV, maxV)
+local row = Instance.new("Frame")
+row.BackgroundColor3 = Color3.fromRGB(38, 33, 62)
+row.BorderSizePixel = 0
+row.Size = UDim2.new(1, 0, 0, 46)
+row.LayoutOrder = nextOrder()
+row.Parent = col
+local rcn = Instance.new("UICorner"); rcn.CornerRadius = UDim.new(0, 8); rcn.Parent = row
+local nameLbl = Instance.new("TextLabel")
+nameLbl.BackgroundTransparency = 1
+nameLbl.Position = UDim2.fromOffset(8, 2)
+nameLbl.Size = UDim2.new(1, -80, 0, 16)
+nameLbl.Font = Enum.Font.Gotham
+nameLbl.TextSize = 11
+nameLbl.TextColor3 = Color3.fromRGB(235, 232, 250)
+nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nameLbl.Text = tostring(o.Name or "")
+nameLbl.Parent = row
+local valueLbl = Instance.new("TextLabel")
+valueLbl.BackgroundTransparency = 1
+valueLbl.AnchorPoint = Vector2.new(1, 0)
+valueLbl.Position = UDim2.new(1, -8, 0, 2)
+valueLbl.Size = UDim2.fromOffset(72, 16)
+valueLbl.Font = Enum.Font.GothamBold
+valueLbl.TextSize = 11
+valueLbl.TextColor3 = Color3.fromRGB(124, 92, 255)
+valueLbl.TextXAlignment = Enum.TextXAlignment.Right
+valueLbl.Parent = row
+local track = Instance.new("TextButton")
+track.AnchorPoint = Vector2.new(0, 1)
+track.Position = UDim2.new(0, 8, 1, -8)
+track.Size = UDim2.new(1, -16, 0, 12)
+track.BackgroundColor3 = Color3.fromRGB(66, 60, 98)
+track.BorderSizePixel = 0
+track.Text = ""
+track.AutoButtonColor = false
+track.Parent = row
+local tcn = Instance.new("UICorner"); tcn.CornerRadius = UDim.new(0, 6); tcn.Parent = track
+local fill = Instance.new("Frame")
+fill.BackgroundColor3 = Color3.fromRGB(124, 92, 255)
+fill.BorderSizePixel = 0
+fill.Size = UDim2.fromScale(0, 1)
+fill.Parent = track
+local fcn = Instance.new("UICorner"); fcn.CornerRadius = UDim.new(0, 6); fcn.Parent = fill
+local api = { Kind = "Slider", Settings = o }
+local function paint(fire)
+fill.Size = UDim2.fromScale(math.clamp((value - minV) / math.max(1e-6, maxV - minV), 0, 1), 1)
+local prec = tonumber(o.Precision) or 0
+local mult = 10 ^ prec
+valueLbl.Text = (o.Prefix or "") .. tostring(math.floor(value * mult + 0.5) / mult) .. (o.Suffix or "")
+if fire and type(o.Callback) == "function" then pcall(o.Callback, value) end
+end
+local function setFromX(x)
+local abs = track.AbsolutePosition.X
+local w = math.max(1, track.AbsoluteSize.X)
+value = minV + math.clamp((x - abs) / w, 0, 1) * (maxV - minV)
+paint(true)
+end
+track.InputBegan:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+setFromX(input.Position.X)
+end
+end)
+track.InputChanged:Connect(function(input)
+if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch)
+and input.UserInputState == Enum.UserInputState.Change
+and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+setFromX(input.Position.X)
+end
+end)
+paint(false)
+function api:UpdateValue(v) value = math.clamp(tonumber(v) or value, minV, maxV); paint(true) end
+function api:GetValue() return value end
+function api:UpdateName(t) nameLbl.Text = tostring(t) end
+return api
+end
+function section:Keybind(o)
+o = o or {}
+local keys = { Enum.KeyCode.E, Enum.KeyCode.Q, Enum.KeyCode.F, Enum.KeyCode.X, Enum.KeyCode.T, Enum.KeyCode.R, Enum.KeyCode.MouseButton2, Enum.KeyCode.LeftShift }
+local bound = o.Default or keys[1]
+local held = false
+local row = Instance.new("Frame")
+row.BackgroundColor3 = Color3.fromRGB(38, 33, 62)
+row.BorderSizePixel = 0
+row.Size = UDim2.new(1, 0, 0, 34)
+row.LayoutOrder = nextOrder()
+row.Parent = col
+local rcn = Instance.new("UICorner"); rcn.CornerRadius = UDim.new(0, 8); rcn.Parent = row
+local nameLbl = Instance.new("TextLabel")
+nameLbl.BackgroundTransparency = 1
+nameLbl.Position = UDim2.fromOffset(8, 0)
+nameLbl.Size = UDim2.new(1, -100, 1, 0)
+nameLbl.Font = Enum.Font.Gotham
+nameLbl.TextSize = 12
+nameLbl.TextColor3 = Color3.fromRGB(235, 232, 250)
+nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nameLbl.Text = tostring(o.Name or "")
+nameLbl.Parent = row
+local btn = Instance.new("TextButton")
+btn.AnchorPoint = Vector2.new(1, 0.5)
+btn.Position = UDim2.new(1, -6, 0.5, 0)
+btn.Size = UDim2.fromOffset(78, 22)
+btn.BackgroundColor3 = Color3.fromRGB(52, 46, 84)
+btn.BorderSizePixel = 0
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 11
+btn.TextColor3 = Color3.fromRGB(240, 237, 255)
+btn.Text = bound and bound.Name or "..."
+btn.Parent = row
+local bcn = Instance.new("UICorner"); bcn.CornerRadius = UDim.new(0, 6); bcn.Parent = btn
+local api = { Kind = "Keybind", Settings = o }
+btn.MouseButton1Click:Connect(function()
+local idx = 1
+for i, k in ipairs(keys) do
+if k == bound then idx = i; break end
+end
+bound = keys[idx % #keys + 1]
+btn.Text = bound and bound.Name or "..."
+if type(o.Callback) == "function" then pcall(o.Callback, bound) end
+end)
+UIS.InputBegan:Connect(function(input)
+local hit = (input.KeyCode ~= Enum.KeyCode.Unknown and input.KeyCode == bound) or (bound ~= nil and input.UserInputType == bound)
+if hit and not held then
+held = true
+if type(o.Callback) == "function" then pcall(o.Callback, bound) end
+if type(o.onBindHeld) == "function" then pcall(o.onBindHeld, true, bound) end
+end
+end)
+UIS.InputEnded:Connect(function(input)
+if held then
+local hit = (input.KeyCode ~= Enum.KeyCode.Unknown and input.KeyCode == bound) or (bound ~= nil and input.UserInputType == bound)
+if hit then
+held = false
+if type(o.onBindHeld) == "function" then pcall(o.onBindHeld, false, bound) end
+end
+end
+end)
+function api:GetBind() return bound end
+function api:Bind(key) bound = key; btn.Text = key and key.Name or "..." end
+function api:UpdateName(t) nameLbl.Text = tostring(t) end
+return api
+end
+return section
+end
+window = { Settings = settings }
+function window:UpdateTitle() end
+function window:TabGroup()
+local group = {}
+function group:Tab(opts)
+opts = opts or {}
+tabCount = tabCount + 1
+local name = tostring(opts.Name or ("Tab" .. tabCount))
+local page = Instance.new("Frame")
+page.Name = "Page_" .. name
+page.BackgroundTransparency = 1
+page.Size = UDim2.fromScale(1, 1)
+page.Visible = false
+page.Parent = body
+local btn = Instance.new("TextButton")
+btn.LayoutOrder = tabCount
+btn.Size = UDim2.fromOffset(74, 24)
+btn.BackgroundColor3 = Color3.fromRGB(52, 46, 84)
+btn.BorderSizePixel = 0
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 11
+btn.TextColor3 = Color3.fromRGB(240, 237, 255)
+btn.Text = name
+btn.Parent = tabBar
+local bcn = Instance.new("UICorner"); bcn.CornerRadius = UDim.new(0, 6); bcn.Parent = btn
+pages[name] = page
+tabButtons[name] = btn
+btn.MouseButton1Click:Connect(function() showTab(name) end)
+if tabCount == 1 then showTab(name) end
+return {
+Section = function(_, s)
+return newSection(page, (type(s) == "table" and s.Side) or "Left")
+end,
+}
+end
+return group
+end
+window.onUnloaded = function(cb)
+if type(cb) == "function" then unloadedCallbacks[#unloadedCallbacks + 1] = cb end
+end
+function window:Notify(opts)
+opts = opts or {}
+local card = Instance.new("TextLabel")
+card.BackgroundColor3 = Color3.fromRGB(30, 26, 50)
+card.BorderSizePixel = 0
+card.AnchorPoint = Vector2.new(1, 1)
+card.Position = UDim2.new(1, -16, 1, -16)
+card.Size = UDim2.fromOffset(280, 44)
+card.Font = Enum.Font.Gotham
+card.TextSize = 12
+card.TextColor3 = Color3.fromRGB(240, 237, 255)
+card.TextWrapped = true
+card.Text = tostring(opts.Title or "") .. "\n" .. tostring(opts.Description or "")
+card.Parent = gui
+task.delay(tonumber(opts.Lifetime) or 3, function()
+if card.Parent then card:Destroy() end
+end)
+end
+function window:Unload()
+if unloaded then return end
+unloaded = true
+if gui.Parent then gui:Destroy() end
+for _, cb in ipairs(unloadedCallbacks) do pcall(cb) end
+end
+closeBtn.MouseButton1Click:Connect(function() frame.Visible = not frame.Visible end)
+pcall(function()
+UIS.InputBegan:Connect(function(input, processed)
+if processed then return end
+if settings.Keybind and input.KeyCode == settings.Keybind then
+frame.Visible = not frame.Visible
+end
+end)
+end)
+return window
+end
+local BODY_PARTS = { "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }
+local function myTeamId()
+local ch = LP.Character
+if ch then
+local t = ch:GetAttribute("TeamId")
+if type(t) == "number" then return t end
+end
+return nil
+end
+local function collectTargets()
+local out = {}
+local live = workspace:FindFirstChild("Live")
+if not live then return out end
+local myChar = LP.Character
+local myTeam = myTeamId()
+for _, m in ipairs(live:GetChildren()) do
+if m:IsA("Model") and m ~= myChar and m:GetAttribute("UserId") ~= LP.UserId then
+local hum = m:FindFirstChildOfClass("Humanoid")
+if hum and hum.Health > 0 and m:GetAttribute("Eliminated") ~= true then
+local head = m:FindFirstChild("Head")
+local torso = m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart")
+if (head and head:IsA("BasePart")) or (torso and torso:IsA("BasePart")) then
+local team = m:GetAttribute("TeamId")
+out[#out + 1] = {
+model = m,
+hum = hum,
+team = team,
+sameTeam = (myTeam ~= nil and team == myTeam),
+head = (head and head:IsA("BasePart")) and head or nil,
+torso = (torso and torso:IsA("BasePart")) and torso or nil,
+knocked = m:GetAttribute("Knocked") == true,
+name = tostring(m:GetAttribute("DisplayName") or m.Name),
+}
+end
+end
+end
+end
+return out
+end
+local function worldBox(model)
+local minP = Vector3.new(math.huge, math.huge, math.huge)
+local maxP = Vector3.new(-math.huge, -math.huge, -math.huge)
+local found = false
+for _, pname in ipairs(BODY_PARTS) do
+local p = model:FindFirstChild(pname)
+if p and p:IsA("BasePart") then
+local cf, sz = p.CFrame, p.Size * 0.5
+for ix = -1, 1, 2 do
+for iy = -1, 1, 2 do
+for iz = -1, 1, 2 do
+local w = (cf * CFrame.new(ix * sz.X, iy * sz.Y, iz * sz.Z)).Position
+minP = Vector3.new(math.min(minP.X, w.X), math.min(minP.Y, w.Y), math.min(minP.Z, w.Z))
+maxP = Vector3.new(math.max(maxP.X, w.X), math.max(maxP.Y, w.Y), math.max(maxP.Z, w.Z))
+end
+end
+end
+found = true
+end
+end
+if not found then return nil end
+return minP, maxP
+end
+local espGui = Instance.new("ScreenGui")
+espGui.Name = "DropzoneESP"
+espGui.ResetOnSpawn = false
+espGui.DisplayOrder = 1000
+espGui.IgnoreGuiInset = true
+espGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+espGui.Parent = guiParent()
+local COL_ENEMY = Color3.fromRGB(255, 78, 78)
+local COL_TEAM = Color3.fromRGB(84, 232, 140)
+local COL_KNOCKED = Color3.fromRGB(255, 170, 64)
+local COL_TEXT = Color3.fromRGB(245, 245, 245)
+local espPool = {}   -- model -> entry
+local espUsed = {}
+local function newEspEntry(model)
+local e = { model = model }
+e.box = Instance.new("Frame")
+e.box.Name = "box"
+e.box.BackgroundTransparency = 1
+e.box.BorderSizePixel = 0
+e.box.ZIndex = 2
+e.box.Parent = espGui
+e.stroke = Instance.new("UIStroke")
+e.stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+e.stroke.Thickness = 1.4
+e.stroke.Color = COL_ENEMY
+e.stroke.Parent = e.box
+e.hpBg = Instance.new("Frame")
+e.hpBg.Name = "hpBg"
+e.hpBg.BorderSizePixel = 0
+e.hpBg.BackgroundColor3 = Color3.fromRGB(16, 16, 16)
+e.hpBg.BackgroundTransparency = 0.25
+e.hpBg.ZIndex = 3
+e.hpBg.Parent = espGui
+e.hpFill = Instance.new("Frame")
+e.hpFill.Name = "hpFill"
+e.hpFill.BorderSizePixel = 0
+e.hpFill.BackgroundColor3 = Color3.fromRGB(84, 232, 140)
+e.hpFill.ZIndex = 4
+e.hpFill.AnchorPoint = Vector2.new(0, 1)
+e.hpFill.Position = UDim2.fromScale(0, 1)
+e.hpFill.Size = UDim2.fromScale(1, 1)
+e.hpFill.Parent = e.hpBg
+e.name = Instance.new("TextLabel")
+e.name.Name = "name"
+e.name.BackgroundTransparency = 1
+e.name.Font = Enum.Font.GothamBold
+e.name.TextSize = 13
+e.name.TextColor3 = COL_TEXT
+e.name.TextStrokeTransparency = 0.55
+e.name.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+e.name.TextWrapped = false
+e.name.ZIndex = 5
+e.name.Parent = espGui
+e.dist = Instance.new("TextLabel")
+e.dist.Name = "dist"
+e.dist.BackgroundTransparency = 1
+e.dist.Font = Enum.Font.GothamMedium
+e.dist.TextSize = 12
+e.dist.TextColor3 = COL_TEXT
+e.dist.TextStrokeTransparency = 0.55
+e.dist.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+e.dist.ZIndex = 5
+e.dist.Parent = espGui
+e.parts = { e.box, e.hpBg, e.hpFill, e.name, e.dist }
+return e
+end
+local function hideEspEntry(e)
+for _, p in ipairs(e.parts) do p.Visible = false end
+end
+local function hideAllEsp()
+for _, e in pairs(espPool) do hideEspEntry(e) end
+end
+local function projectBox(cam, minP, maxP)
+local sx1, sy1 = math.huge, math.huge
+local sx2, sy2 = -math.huge, -math.huge
+for ix = 0, 1 do
+for iy = 0, 1 do
+for iz = 0, 1 do
+local w = Vector3.new(
+ix == 0 and minP.X or maxP.X,
+iy == 0 and minP.Y or maxP.Y,
+iz == 0 and minP.Z or maxP.Z)
+local sp = cam:WorldToViewportPoint(w)
+if sp.Z > 0 then
+sx1 = math.min(sx1, sp.X); sy1 = math.min(sy1, sp.Y)
+sx2 = math.max(sx2, sp.X); sy2 = math.max(sy2, sp.Y)
+end
+end
+end
+end
+if sx1 == math.huge then return nil end
+return sx1, sy1, sx2, sy2
+end
+local function updateESP(targets, cam, camOrigin)
+local st = Hub.Settings
+for _, e in pairs(espPool) do espUsed[e] = false end
+local vp = cam.ViewportSize
+local enemies, mates, onScreen = 0, 0, 0
+if st.ESP then
+for _, t in ipairs(targets) do
+if t.sameTeam then mates = mates + 1 else enemies = enemies + 1 end
+local allowed = (not t.sameTeam) or st.IncludeTeammates
+local part = t.head or t.torso
+if allowed and part then
+local dist = (part.Position - camOrigin).Magnitude
+if dist <= (tonumber(st.ESPMaxDist) or 800) then
+local minP, maxP = worldBox(t.model)
+if minP then
+local x1, y1, x2, y2 = projectBox(cam, minP, maxP)
+if x1 and x2 > x1 and y2 > y1 and x2 > 0 and x1 < vp.X and y2 > 0 and y1 < vp.Y then
+onScreen = onScreen + 1
+local e = espPool[t.model]
+if not e then
+e = newEspEntry(t.model)
+espPool[t.model] = e
+end
+espUsed[e] = true
+local w, h = x2 - x1, y2 - y1
+local col = t.sameTeam and COL_TEAM or (t.knocked and COL_KNOCKED or COL_ENEMY)
+if st.Box then
+e.box.Visible = true
+e.box.Position = UDim2.fromOffset(x1, y1)
+e.box.Size = UDim2.fromOffset(w, h)
+e.stroke.Color = col
+e.stroke.Thickness = math.clamp(math.max(1, 1.15 * (120 / math.max(120, h))), 1, 2.2)
+else
+e.box.Visible = false
+end
+if st.HealthBar then
+local frac = math.clamp(t.hum.Health / math.max(1, t.hum.MaxHealth), 0, 1)
+local barH = math.clamp(h, 8, 400)
+e.hpBg.Visible = true
+e.hpBg.Position = UDim2.fromOffset(x1 - 6, y1)
+e.hpBg.Size = UDim2.fromOffset(4, barH)
+e.hpFill.Visible = true
+e.hpFill.Size = UDim2.fromScale(1, frac)
+e.hpFill.BackgroundColor3 = (frac > 0.5) and Color3.fromRGB(84, 232, 140)
+or ((frac > 0.25) and Color3.fromRGB(255, 196, 64) or Color3.fromRGB(255, 78, 78))
+else
+e.hpBg.Visible = false
+e.hpFill.Visible = false
+end
+if st.Name then
+e.name.Visible = true
+e.name.Text = t.name
+local nl = math.clamp(w * 1.2 + 60, 90, 260)
+e.name.Size = UDim2.fromOffset(nl, 16)
+e.name.Position = UDim2.fromOffset(x1 + w / 2 - nl / 2, y1 - 18)
+e.name.TextColor3 = col
+else
+e.name.Visible = false
+end
+if st.Distance then
+e.dist.Visible = true
+e.dist.Text = string.format("%d studs", math.floor(dist + 0.5))
+e.dist.Size = UDim2.fromOffset(90, 14)
+e.dist.Position = UDim2.fromOffset(x1 + w / 2 - 45, y2 + 2)
+else
+e.dist.Visible = false
+end
+end
+end
+end
+end
+end
+end
+for model, e in pairs(espPool) do
+if not espUsed[e] then
+hideEspEntry(e)
+if not model.Parent then
+for _, p in ipairs(e.parts) do p:Destroy() end
+espPool[model] = nil
+end
+end
+end
+Hub.Stats.Enemies = enemies
+Hub.Stats.Teammates = mates
+Hub.Stats.Targets = #targets
+Hub.Stats.OnScreen = onScreen
+end
+local AIM_JOIN = "DropzoneHub_Aim"
+local FRAME_JOIN = "DropzoneHub_Frame"
+local frameTargets = {}
+local keyHeld = false
+local aimState = {
+active = false, hasTarget = false, targetName = "", targetDist = 0, delta = 0,
+mode = "?", yaw = 0, pitch = 0,
+}
+Hub.aim = aimState
+local function wantAim()
+local st = Hub.Settings
+if not st.Aim then return false end
+if st.AimActive == "Always" then return true end
+return keyHeld
+end
+local function aimPartOf(t, bone)
+local head = t.head
+local torso = t.torso
+if bone == "Torso" then
+return torso or head
+end
+return head or torso
+end
+local function canSee(fromPos, targetPart)
+local rp = RaycastParams.new()
+rp.FilterType = Enum.RaycastFilterType.Exclude
+local filter = {}
+if LP.Character then filter[#filter + 1] = LP.Character end
+if targetPart.Parent then filter[#filter + 1] = targetPart.Parent end
+rp.FilterDescendantsInstances = filter
+local res = workspace:Raycast(fromPos, targetPart.Position - fromPos, rp)
+return res == nil
+end
+local function onAimbot()
+aimState.active = false
+aimState.hasTarget = false
+if not (camSvc and wantAim()) then return end
+local cam = workspace.CurrentCamera
+if not cam then return end
+local mode = "?"
+pcall(function() mode = tostring(camSvc.getMode()) end)
+if Hub.debugMode then mode = Hub.debugMode end
+aimState.mode = mode
+if mode ~= "TPP" and mode ~= "FPP" and mode ~= "ADS" then return end
+local origin = cam.CFrame.Position
+local pcallOk, o, l = pcall(camSvc.getAimRay)
+if pcallOk and typeof(o) == "Vector3" and typeof(l) == "Vector3" then
+origin = o
+end
+local st = Hub.Settings
+local vp = cam.ViewportSize
+local cx, cy = vp.X / 2, vp.Y / 2
+local fov = tonumber(st.AimFOV) or 150
+local maxDist = tonumber(st.AimMaxDist) or 400
+local priority = st.AimPriority
+local best, bestScore
+for _, t in ipairs(frameTargets) do
+if not (st.AimTeamCheck and t.sameTeam) then
+local part = aimPartOf(t, st.AimBone)
+if part then
+local aimPos = part.Position
+local rel = aimPos - origin
+local dist = rel.Magnitude
+if dist > 1 and dist <= maxDist then
+local sp = cam:WorldToViewportPoint(aimPos)
+if sp.Z > 0 then
+local dpx = math.sqrt((sp.X - cx) ^ 2 + (sp.Y - cy) ^ 2)
+if dpx <= fov then
+local ok = true
+if st.AimVisibleOnly then ok = canSee(origin, part) end
+if ok then
+local score
+if priority == "Distance" then score = dist
+elseif priority == "Lowest HP" then score = t.hum.Health
+else score = dpx end
+if not bestScore or score < bestScore then
+best, bestScore = t, score
+end
+end
+end
+end
+end
+end
+end
+end
+aimState.yaw = camSvc.getYaw()
+aimState.pitch = camSvc.getPitch()
+if not best then return end
+local part = aimPartOf(best, st.AimBone)
+if not part then return end
+local rel = part.Position - origin
+local wantYaw = math.deg(math.atan2(-rel.X, -rel.Z))
+local wantPitch = math.deg(math.asin(math.clamp(rel.Unit.Y, -1, 1)))
+local smooth = math.max(1, tonumber(st.AimSmooth) or 1)
+local alpha = 1 / smooth
+local dYaw = ((wantYaw - aimState.yaw + 180) % 360) - 180
+local dPitch = wantPitch - aimState.pitch
+camSvc.setViewAngles(aimState.yaw + dYaw * alpha, aimState.pitch + dPitch * alpha)
+aimState.active = true
+aimState.hasTarget = true
+aimState.targetName = best.name
+aimState.targetDist = rel.Magnitude
+aimState.delta = dYaw
+end
+local fovGui = Instance.new("ScreenGui")
+fovGui.Name = "DropzoneFOV"
+fovGui.ResetOnSpawn = false
+fovGui.DisplayOrder = 999
+fovGui.IgnoreGuiInset = true
+fovGui.Parent = guiParent()
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "Circle"
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.Position = UDim2.fromScale(0.5, 0.5)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.Visible = false
+fovCircle.Parent = fovGui
+local fovCorner = Instance.new("UICorner")
+fovCorner.CornerRadius = UDim.new(1, 0)
+fovCorner.Parent = fovCircle
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Color = Color3.fromRGB(255, 255, 255)
+fovStroke.Transparency = 0.35
+fovStroke.Thickness = 1.5
+fovStroke.Parent = fovCircle
+local function updateFovCircle()
+local st = Hub.Settings
+local show = st.DrawFOV and st.Aim
+fovCircle.Visible = show
+if show then
+local r = math.max(4, tonumber(st.AimFOV) or 150)
+fovCircle.Size = UDim2.fromOffset(r * 2, r * 2)
+fovCircle.UIStroke.Color = wantAim() and Color3.fromRGB(124, 92, 255) or Color3.fromRGB(255, 255, 255)
+fovCircle.UIStroke.Transparency = wantAim() and 0.15 or 0.45
+end
+end
+local function onFrame()
+if Hub.destroyed then return end
+local cam = workspace.CurrentCamera
+if not cam then return end
+frameTargets = collectTargets()
+local camOrigin = cam.CFrame.Position
+updateESP(frameTargets, cam, camOrigin)
+updateFovCircle()
+end
+pcall(function() RunService:UnbindFromRenderStep(FRAME_JOIN) end)
+pcall(function() RunService:UnbindFromRenderStep(AIM_JOIN) end)
+RunService:BindToRenderStep(FRAME_JOIN, Enum.RenderPriority.Camera.Value - 1, function(dt)
+local ok, err = pcall(onFrame)
+if not ok then Hub.lastErr = tostring(err) end
+end)
+RunService:BindToRenderStep(AIM_JOIN, Enum.RenderPriority.Camera.Value, function(dt)
+local ok, err = pcall(onAimbot)
+if not ok then Hub.lastErr = tostring(err) end
+end)
+local UI_SETTINGS = {
+Title = "Kromede", Subtitle = "Dropzone",
+Size = UDim2.fromOffset(720, 480), Keybind = Enum.KeyCode.RightShift,
+AcrylicBlur = false, DisableAutoExecute = true,
+}
+local window, uiKind = createUiWindow(UI_SETTINGS)
+if not window then
+local uiErr = tostring(uiKind)
+warn("[Dropzone] KeroMacLib UI unavailable (" .. uiErr .. ") - using built-in fallback UI")
+window = createFallbackWindow(UI_SETTINGS)
+uiKind = "fallback"
+if not window then error("[Dropzone] Could not create UI: " .. uiErr, 0) end
+end
+Hub.UIKind = uiKind
+Hub.Window = window
+if type(window.onUnloaded) == "function" then
+window.onUnloaded(function()
+if not Hub.destroyed then
+task.defer(function() pcall(function() Hub:Destroy(true) end) end)
+end
+end)
+end
+local function indexOf(list, value)
+for i, v in ipairs(list) do
+if v == value then return i end
+end
+return 1
+end
+local st = Hub.Settings
+local tabGroup = window:TabGroup()
+local espTab = tabGroup:Tab({ Name = "ESP" })
+local espLeft = espTab:Section({ Side = "Left" })
+espLeft:Header({ Text = "ESP" })
+espLeft:Toggle({
+Name = "ESP enabled", Default = st.ESP,
+Callback = function(v)
+st.ESP = v == true
+if not v then hideAllEsp() end
+end,
+})
+espLeft:Toggle({ Name = "Box", Default = st.Box, Callback = function(v) st.Box = v == true end })
+espLeft:Toggle({ Name = "Name", Default = st.Name, Callback = function(v) st.Name = v == true end })
+espLeft:Toggle({ Name = "Distance", Default = st.Distance, Callback = function(v) st.Distance = v == true end })
+espLeft:Toggle({ Name = "Health bar", Default = st.HealthBar, Callback = function(v) st.HealthBar = v == true end })
+espLeft:Toggle({ Name = "Include teammates", Default = st.IncludeTeammates, Callback = function(v) st.IncludeTeammates = v == true end })
+espLeft:Slider({
+Name = "ESP max distance", Min = 50, Max = 2000, Default = st.ESPMaxDist, Precision = 0, Suffix = " studs",
+Callback = function(v) st.ESPMaxDist = v end,
+})
+local espRight = espTab:Section({ Side = "Right" })
+espRight:Header({ Text = "Live" })
+local espPlayersLbl = espRight:Label({ Text = "players in workspace.Live: 0" })
+local espCountLbl = espRight:Label({ Text = "enemies 0 · teammates 0 · on screen 0" })
+local espTeamLbl = espRight:Label({ Text = "your TeamId: ?" })
+espRight:Label({ Text = "Enemies are drawn in red, teammates in green (when included), knocked players in orange. Box protects the 6 R6 body parts of workspace.Live models." })
+local aimTab = tabGroup:Tab({ Name = "Aimbot" })
+local aimLeft = aimTab:Section({ Side = "Left" })
+aimLeft:Header({ Text = "Aimbot" })
+aimLeft:Toggle({ Name = "Aimbot enabled", Default = st.Aim, Callback = function(v) st.Aim = v == true end })
+aimLeft:Dropdown({
+Name = "Activation", Options = AIM_ACTIVATION, Default = indexOf(AIM_ACTIVATION, st.AimActive),
+Callback = function(v) st.AimActive = tostring(v) end,
+})
+aimLeft:Keybind({
+Name = "Aim key", Default = st.AimKey,
+onBindHeld = function(down) keyHeld = down == true end,
+Callback = function(key) st.AimKey = key end,
+Blacklist = { Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.Space,
+Enum.KeyCode.LeftShift, Enum.KeyCode.LeftControl, Enum.KeyCode.Tab, Enum.KeyCode.Backspace },
+})
+aimLeft:Slider({
+Name = "FOV radius (crosshair)", Min = 20, Max = 600, Default = st.AimFOV, Precision = 0, Suffix = " px",
+Callback = function(v) st.AimFOV = v end,
+})
+aimLeft:Toggle({ Name = "Draw FOV circle", Default = st.DrawFOV, Callback = function(v) st.DrawFOV = v == true end })
+aimLeft:Slider({
+Name = "Smoothness", Min = 1, Max = 12, Default = st.AimSmooth, Precision = 1,
+Callback = function(v) st.AimSmooth = v end,
+})
+aimLeft:Slider({
+Name = "Aim max distance", Min = 30, Max = 800, Default = st.AimMaxDist, Precision = 0, Suffix = " studs",
+Callback = function(v) st.AimMaxDist = v end,
+})
+aimLeft:Dropdown({
+Name = "Target bone", Options = AIM_BONES, Default = indexOf(AIM_BONES, st.AimBone),
+Callback = function(v) st.AimBone = tostring(v) end,
+})
+aimLeft:Dropdown({
+Name = "Priority", Options = AIM_PRIORITIES, Default = indexOf(AIM_PRIORITIES, st.AimPriority),
+Callback = function(v) st.AimPriority = tostring(v) end,
+})
+aimLeft:Toggle({ Name = "Team check (skip teammates)", Default = st.AimTeamCheck, Callback = function(v) st.AimTeamCheck = v == true end })
+aimLeft:Toggle({ Name = "Visible only (raycast)", Default = st.AimVisibleOnly, Callback = function(v) st.AimVisibleOnly = v == true end })
+local aimRight = aimTab:Section({ Side = "Right" })
+aimRight:Header({ Text = "Status" })
+local aimStateLbl = aimRight:Label({ Text = "state: idle" })
+local aimTargetLbl = aimRight:Label({ Text = "target: none" })
+local aimDeltaLbl = aimRight:Label({ Text = "delta: -" })
+local aimCamLbl = aimRight:Label({ Text = "camera: ?" })
+aimRight:Label({ Text = "Aimbot writes CameraClientService:setViewAngles(yaw, pitch) just before the game's CoreCamera render step. WeaponClientService fires along getAimRay(), so the bullet follows the crosshair without simulating mouse input." })
+local infoTab = tabGroup:Tab({ Name = "Info" })
+local infoLeft = infoTab:Section({ Side = "Left" })
+infoLeft:Header({ Text = "Dropzone Hub (Kero)" })
+infoLeft:Label({ Text = "Game: DROPZONE · universe 10769850944 · main 97410220632721 · match 116409709288055" })
+infoLeft:Label({ Text = "ESP reads workspace.Live (Model per player: UserId, TeamId, DisplayName, Eliminated, Knocked). Boxes are projected from the 6 R6 body parts." })
+infoLeft:Label({ Text = "Your team comes from LocalPlayer.Character:GetAttribute(\"TeamId\"). With Team check on, teammates are skipped by the aimbot (and hidden unless Include teammates is on)." })
+local infoRight = infoTab:Section({ Side = "Right" })
+infoRight:Header({ Text = "Notes" })
+infoRight:Label({ Text = "FOV radius is a pixel circle around the screen centre / crosshair. Enemy within it = aim candidate." })
+infoRight:Label({ Text = "Smoothness 1 snaps instantly; higher values glide (e.g. 2 = half the angle error per frame)." })
+infoRight:Label({ Text = "RightShift toggles the window. The camera module status is shown in the Aimbot status section." })
+infoRight:Label({ Text = "Camera: " .. (camSvc and "bound (CameraClientService)" or ("missing - " .. tostring(camSvcErr or "?"))) })
+local refreshAcc = 0
+local function refreshUi()
+espPlayersLbl:UpdateName("players in workspace.Live: " .. tostring(Hub.Stats.Targets))
+espCountLbl:UpdateName(string.format("enemies %d · teammates %d · on screen %d",
+Hub.Stats.Enemies, Hub.Stats.Teammates, Hub.Stats.OnScreen))
+local team = myTeamId()
+espTeamLbl:UpdateName("your TeamId: " .. tostring(team ~= nil and team or "not in match"))
+local aiming = wantAim()
+aimStateLbl:UpdateName(string.format("state: %s%s", aiming and "AIM" or "idle",
+Hub.Settings.AimActive == "Always" and " (always)" or (keyHeld and " (key held)" or "")))
+if aimState.hasTarget then
+aimTargetLbl:UpdateName(string.format("target: %s  %.0f studs", aimState.targetName, aimState.targetDist))
+aimDeltaLbl:UpdateName(string.format("yaw delta: %.2f°   smooth %.1f   fov %.0fpx", aimState.delta,
+tonumber(Hub.Settings.AimSmooth) or 1, tonumber(Hub.Settings.AimFOV) or 150))
+else
+aimTargetLbl:UpdateName("target: none")
+aimDeltaLbl:UpdateName(string.format("fov %.0fpx · max %.0f studs", tonumber(Hub.Settings.AimFOV) or 150, tonumber(Hub.Settings.AimMaxDist) or 400))
+end
+local cam = workspace.CurrentCamera
+aimCamLbl:UpdateName(string.format("camera: %s · yaw %.1f pitch %.1f · %s",
+aimState.mode, tonumber(aimState.yaw) or 0, tonumber(aimState.pitch) or 0,
+tostring(Hub.Settings.AimBone) .. " bone"))
+end
+Hub.connections[#Hub.connections + 1] = RunService.Heartbeat:Connect(function(dt)
+if Hub.destroyed then return end
+refreshAcc = refreshAcc + dt
+if refreshAcc < 0.2 then return end
+refreshAcc = 0
+pcall(refreshUi)
+end)
+pcall(refreshUi)
+function Hub:Destroy(fromWindow)
+if self.destroyed then return end
+self.destroyed = true
+pcall(function() RunService:UnbindFromRenderStep(FRAME_JOIN) end)
+pcall(function() RunService:UnbindFromRenderStep(AIM_JOIN) end)
+for _, c in ipairs(self.connections) do pcall(function() c:Disconnect() end) end
+pcall(function() espGui:Destroy() end)
+pcall(function() fovGui:Destroy() end)
+pcall(sweepGuis)
+if not fromWindow and self.Window and type(self.Window.Unload) == "function" then
+pcall(function() self.Window:Unload() end)
+end
+if GENV.DropzoneHub == self then GENV.DropzoneHub = nil end
+end
+Hub:say("Dropzone Hub loaded · " .. (uiKind == "maclib" and "KeroMacLib UI" or "fallback UI")
+.. " · " .. (camSvc and "camera bound" or ("camera missing: " .. tostring(camSvcErr))))
+return Hub
