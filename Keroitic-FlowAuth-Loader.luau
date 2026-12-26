@@ -450,6 +450,41 @@ local function showKeyUI()
         input.TextEditable = false
         setStatus(isSaved and "Checking saved key with FlowAuth..." or "Verifying key with FlowAuth...", gold, gold)
 
+        local function formatAuthError(err)
+            if err == false or err == nil then
+                return isSaved and "Saved key is wrong or expired · Cannot be redeemed" or "Wrong key · Cannot be redeemed"
+            end
+            local msg = tostring(err):gsub("^.-:%d+:%s*", "")
+            local lower = msg:lower()
+            local code = msg:match("%[FlowAuthError:([%w_:-]+)%]")
+            if code == "hwid_mismatch" or lower:find("hwid", 1, true) or lower:find("another device", 1, true) or lower:find("wrong device", 1, true) then
+                return "Wrong HWID · Reset HWID on FlowAuth"
+            elseif code == "device_limit" or code == "max_devices" or lower:find("device limit", 1, true) then
+                return "Wrong HWID · Device limit reached"
+            elseif code == "invalid_key" or lower:find("key is invalid", 1, true) or lower:find("invalid key", 1, true) then
+                return isSaved and "Saved key is wrong or expired · Cannot be redeemed" or "Wrong key · Cannot be redeemed"
+            elseif code == "premium_required" or lower:find("premium_required", 1, true) then
+                return "Premium key required for this script"
+            elseif code == "key_expired" or code == "expired" or lower:find("expired", 1, true) then
+                return isSaved and "Saved key expired · Get a new key" or "Key expired · Get a new key"
+            elseif code == "key_paused" or code == "paused" then
+                return "Key is paused"
+            elseif code == "key_blacklisted" or code == "blacklisted" or code == "key_revoked" or code == "revoked" then
+                return "Key is revoked or blacklisted"
+            elseif code == "unsupported_game" or code == "script_not_found" or code == "game_not_supported" or code == "no_script_for_game" then
+                return "Unsupported game for Kero Hub"
+            elseif code == "invalid_auth_proof" then
+                return "Auth verification failed · Try again"
+            elseif msg:find("FlowAuth runtime download failed", 1, true) then
+                return "Could not reach FlowAuth · Check connection"
+            elseif msg:find("FlowAuth runtime compilation failed", 1, true) then
+                return "FlowAuth runtime failed to compile · Try again"
+            end
+            local clean = msg:gsub("^FlowAuth:%s*", ""):gsub("^%[FlowAuthError:[^%]]+%]%s*", ""):match("^[^\r\n]+") or msg
+            if #clean > 72 then clean = clean:sub(1, 69) .. "..." end
+            return clean ~= "" and clean or (isSaved and "Saved key check failed" or "Verification failed")
+        end
+
         task.spawn(function()
             local chunk, reason = downloadChunk(LOADER_URL, "=KromedeFlowAuth")
             if closed or not gui.Parent then
@@ -467,6 +502,12 @@ local function showKeyUI()
                 return
             end
 
+            local genv = type(getgenv) == "function" and getgenv() or nil
+            local prevGenv = genv and genv.script_key or nil
+            local prevGlobal = _G.script_key
+            if genv then pcall(function() genv.script_key = key end) end
+            _G.script_key = key
+
             -- Pass the key to FlowAuth's official loader for server-side verification.
             local ok, result = pcall(chunk, key)
             if closed or not gui.Parent then
@@ -475,13 +516,11 @@ local function showKeyUI()
             end
 
             if not ok or result == false then
+                if genv then pcall(function() genv.script_key = prevGenv end) end
+                _G.script_key = prevGlobal
                 key = nil
                 unlock("VERIFY  »")
-                if isSaved then
-                    setStatus("Saved key is wrong or expired · Cannot be redeemed", errorRed, errorRed)
-                else
-                    setStatus("Wrong key · Cannot be redeemed", errorRed, errorRed)
-                end
+                setStatus(formatAuthError(ok and false or result), errorRed, errorRed)
                 return
             end
 
