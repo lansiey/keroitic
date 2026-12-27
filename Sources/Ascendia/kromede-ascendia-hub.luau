@@ -151,15 +151,17 @@ local function installGame(C)
         if how=="Wings"then hop(human);task.wait(0.35);local jump=game:GetService("UserInputService").JumpRequest;if type(firesignal)=="function"then firesignal(jump)else for _,l in ipairs(getconnections(jump))do l:Fire()end end
         else if C.V("Mounts","Equipped")~=how then C.Ask("Inventory",{Action="EquipMount",Id=how});task.wait(0.4)end;C.Call(C.Mod("Controllers.Skills").Cast,"MountConjuration")end
     end
-    local function flying(c)return c:GetAttribute("WingFlying")==true or c:GetAttribute("MountFlying")==true or C.Mod("Controllers.WingFlight").IsFlying()end
+    local function winged()return C.Mod("Controllers.WingFlight").IsFlying()end
+    -- The game writes the kind of flight here ("Fly"), and nothing at all on the ground.
+    local function flying(c)return c:GetAttribute("WingFlying")~=nil or c:GetAttribute("MountFlying")~=nil or winged()end
     -- Nothing gets summoned, called off or cast while this is true.
     function M.InAir()local c=P.Character;return M.Air~=nil or c~=nil and flying(c)end
-    local function land(c)M.NextAir,M.Settle=math.max(M.NextAir or 0,os.clock()+8),os.clock()+2.5;M.Air=nil;M.Push=nil;M.PlanFor=nil;if c:GetAttribute("Mounted")==true then C.Travel.Dismount()else C.Call(C.Mod("Controllers.WingFlight").Stop)end end
+    local function land(c)M.NextAir,M.Settle=math.max(M.NextAir or 0,os.clock()+8),os.clock()+2.5;M.Air=nil;M.Push=nil;M.PlanFor=nil;if winged()then C.Call(C.Mod("Controllers.WingFlight").Stop)elseif c:GetAttribute("Mounted")==true then C.Travel.Dismount()end end
     -- True while we are in the air, or getting there.
     local function fly(goal,c,human,root,left)
-        -- Already up, from before a reload or by hand: take that flight over and bring it down instead of summoning again.
+        -- Already up when there is somewhere to go or something to fight: take that flight over. Any other flight is the player's own, so hands off.
         if not M.Air and not flying(c)then M.Ours=nil end
-        if not M.Air and flying(c)then if not goal and not M.Ours and not(C.Farm and C.Farm.Busy)or os.clock()<(M.Settle or 0)then return false end;local _,speed=M.Wings();M.Cruise=nil;M.Ours=true;M.Air={Speed=speed or 40,At=goal and goal.At or root.Position,Reach=goal and goal.Reach or 30,Since=os.clock()}end
+        if not M.Air and flying(c)then if not goal and not M.Ours and not C.Combat.Target or os.clock()<(M.Settle or 0)then return false end;local _,speed=M.Wings();M.Cruise=nil;M.Ours=true;M.Air={Speed=speed or 40,At=goal and goal.At or root.Position,Reach=goal and goal.Reach or 30,Since=os.clock()}end
         if not M.Air then
             if not S.FlyHigh or not goal or os.clock()<(M.NextAir or 0)or left<0.35 then return false end;local gap=C.Flat(goal.At,root.Position)
             if not(goal.At.Y-root.Position.Y>22 or gap>250 or gap>25 and C.Stuck(goal.At,7))or C.Now()-(tonumber(P:GetAttribute("LastCombatAt"))or 0)<5 then return false end
@@ -522,10 +524,11 @@ local function installTravel(C)
         end
         if S.UseMount and c:GetAttribute("Mounted")~=true and not C.Move.InAir()and gap>260 and os.clock()>=(F.NextMount or 0)and #(C.D("Mounts","Owned")and C.D("Mounts","Owned"):GetChildren()or{})>0 then
             F.NextMount=os.clock()+C.Jitter(16,8);C.Job("Mount",function()if C.V("Mounts","Equipped")==""then C.Ask("Inventory",{Action="EquipMount",Id=C.D("Mounts","Owned"):GetChildren()[1].Name});task.wait(0.4)end;C.Call(C.Mod("Controllers.Skills").Cast,"MountConjuration")end)
-        elseif c:GetAttribute("Mounted")==true and gap<reach+30 then F.Dismount()end
+        elseif c:GetAttribute("Mounted")==true and not C.Move.InAir()and gap<reach+30 then F.Dismount()end
         return C.Walk(at,reach,nil)
     end
-    function F.Dismount()if os.clock()<(F.NextOff or 0)then return end;F.NextOff=os.clock()+2;C.Call(C.Mod("Controllers.Skills").Cast,"MountConjuration")end
+    -- Race wings count as mounted too, but summoning in the air is refused.
+    function F.Dismount()if os.clock()<(F.NextOff or 0)or C.Mod("Controllers.WingFlight").IsFlying()then return end;F.NextOff=os.clock()+2;C.Call(C.Mod("Controllers.Skills").Cast,"MountConjuration")end
     function F.Start(name,at,beacon)assert(at(),"That place isn't loaded yet");F.Active={Name=name,At=at,Beacon=beacon}end
     function F.Step()
         local a=F.Active;local at=a.At();if not at then F.Active=nil;return end;local _,_,root=C.Me();if a.Beacon and not a.Tried and F.Blessed()and C.Zone(root.Position)=="World"then a.Tried=true;local near,d;for _,id in ipairs(ids)do local spot=B.List[id].World==here and F.Attuned(id)and F.At(id);local g=spot and C.Flat(spot,root.Position);if g and(not d or g<d)then near,d=id,g end end;if near and near~=a.Beacon and d+60<C.Flat(at,root.Position)then F.Plan={From=near,To=a.Beacon,Goal=at,Made=os.clock(),Seen=os.clock()}end end
