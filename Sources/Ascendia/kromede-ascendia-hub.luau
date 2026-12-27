@@ -243,7 +243,7 @@ local function installCombat(C)
     local guard=C.Section("Combat","Defence")
     C.Toggle(guard,"Auto Parry","AutoParry");C.Toggle(guard,"Auto Dodge","AutoDodge",nil,"Dodges what a parry can't stop");C.Toggle(guard,"Auto Defend","AutoDefend",nil,"Saves stamina for the next parry")
     C.Label(guard,"Learned","No attacks learned yet");C.Button(guard,"Forget Learned Timing","ForgetTiming",function()S.HitTimes={};C.Save();F.Say()end)
-    C.Toggle(guard,"Heal Up Before a Boss","HealFirst");local fight=C.Section("Combat","Fighting","Right");C.Toggle(fight,"Use Skills","UseSkills");C.Number(fight,"Keep Stamina","KeepStamina",0,90,"%");C.Toggle(fight,"Use Forms on Bosses","UseForms",nil,"Awakenings and other timed forms")
+    C.Toggle(guard,"Heal Up Before a Boss","HealFirst");local fight=C.Section("Combat","Fighting","Right");C.Toggle(fight,"Use Skills","UseSkills");C.Number(fight,"Keep Stamina","KeepStamina",0,90,"%");C.Toggle(fight,"Use Power-Up Forms","UseForms",nil,"Heavenly Restriction and others, on bosses and tough enemies")
     C.Toggle(fight,"Circle While Fighting","Circle",nil,"Sidesteps around the enemy and backs off after a hard hit. Swords only");C.Toggle(fight,"Use a Bow for Everything","UseBow",function(v)if v then C.Set("UseStaff",false)end end,"Keeps your best bow on and buys arrows");C.Toggle(fight,"Use a Staff for Everything","UseStaff",function(v)if v then C.Set("UseBow",false)end end,"Keeps your best staff on. No arrows needed");C.Toggle(fight,"Kite","Kite",nil,"Keeps moving away while shooting. Bow and staff only");C.Number(fight,"Keep Distance","KiteGap",15,100," studs");C.Number(fight,"Shoot From","BowRange",30,190," studs");C.Toggle(fight,"Allow Bows and Staffs","AllowRanged");C.Toggle(fight,"Buy Arrows When Low","BuyArrows");C.Number(fight,"Buy Arrows Below","ArrowsBelow",10,500);C.Toggle(fight,"Auto Learn Skills","AutoLearn",nil,"Spends skill points and Marks")
     local alive=C.Section("Combat","Staying Alive");C.Toggle(alive,"Run Away and Heal","RunHeal");C.Number(alive,"Run at Health","RunAt",5,90,"%");C.Number(alive,"Rest Until Health","RestUntil",20,100,"%");C.Toggle(alive,"Auto Respawn","AutoRespawn");C.Toggle(alive,"Use Revive Crystal","UseRevive")
 
@@ -268,13 +268,27 @@ local function installCombat(C)
 
     -- Skills the character owns that make sense in a fight.
     local skills,weapon=C.Mod("Controllers.Skills"),C.Mod("Controllers.WeaponController");local never={Parry=true,MountConjuration=true,KiLock=true,KiSense=true}
+    -- Forms that drain stamina, like Heavenly Restriction: on with plenty of it and an enemy worth it in reach, off before we run dry.
+    -- They lock most other skills. True while one is on, or while we save stamina for it.
+    local function lit(c,id,d)return c:GetAttribute("BlessingForm")==id or c:GetAttribute(d.ToggleAttribute or id)==true or P:GetAttribute(d.ToggleAttribute or id)==true end
+    local function press(id)F.NextForm=os.clock()+3.5;F.NextSkill=os.clock()+C.Jitter(0.5,0.4);F.Casts=(F.Casts or 0)+1;F.LastSkill=id;C.Call(skills.Cast,id)end
+    local function form(m,gap,c,stamina,boss,owned)
+        for _,id in ipairs(owned)do local d=C.Mod("Data.Skills").Get(id);if d and d.Toggle and d.Form and(tonumber(d.Form.StaminaDrain)or 0)>0 then
+            local ready=os.clock()>=(F.NextForm or 0);if lit(c,id,d)then if F.Form==id and stamina<12 and ready then F.Form=nil;press(id)end;return true end
+            local hp=m:FindFirstChildOfClass("Humanoid");if S.UseForms and hp and(boss or hp.Health/F.Dps()>=4)then if ready and stamina>=70 and gap<=F.Reach(m)+4 then F.Form=id;press(id)end;return true end
+        end end;return false
+    end
+    -- The fight is over: a form we switched on goes off again, so it doesn't eat the stamina for the next one.
+    local function unform()
+        if not F.Form or os.clock()-(F.TargetAt or 0)<2.5 or os.clock()<(F.NextForm or 0)then return end;local c=C.Me();if not c then F.Form=nil;return end;local id=F.Form;F.Form=nil;if lit(c,id,C.Mod("Data.Skills").Get(id))then press(id)end
+    end
     local function cast(m,gap)
         if not C.On("UseSkills")or os.clock()<(F.NextSkill or 0)or C.OnBreak()or C.Move.InAir()then return end;local c,h=C.Me();if not c then return end
         local max=c:GetAttribute("MaxStamina")or 100;local stamina=(c:GetAttribute("Stamina")or max)/max*100
         if C.On("AutoDefend")then for _,e in ipairs(F.Incoming)do if not e.Done and e.At-C.Now()<1.5 then return end end end
-        local ok,owned=C.Call(skills.GetOwned);if not ok then return end;local info=F.Info(F.Type(m));local boss=info and info.boss
+        local ok,owned=C.Call(skills.GetOwned);if not ok then return end;local info=F.Info(F.Type(m));local boss=info and info.boss;local powered=form(m,gap,c,stamina,boss,owned);if os.clock()<(F.NextSkill or 0)then return end
         for _,id in ipairs(owned)do local d=C.Mod("Data.Skills").Get(id)
-            if d and d.Kind=="Active"and not d.Held and not d.ClientOnly and d.Tree~="Movement"and not never[id]and os.clock()>=(F.Skill[id]or 0)and stamina-(tonumber(d.Stamina)or 0)*100>=S.KeepStamina and gap<=(d.Range or 16)
+            if d and d.Kind=="Active"and not(d.Form and(tonumber(d.Form.StaminaDrain)or 0)>0)and not(powered and(C.Mod("Data.Skills").LockedByForm(c,id)or(tonumber(d.Stamina)or 0)>0))and not d.Held and not d.ClientOnly and d.Tree~="Movement"and not never[id]and os.clock()>=(F.Skill[id]or 0)and stamina-(tonumber(d.Stamina)or 0)*100>=S.KeepStamina and gap<=(d.Range or 16)
                 and(not d.Toggle or S.UseForms and boss and(tonumber(P:GetAttribute(d.MeterTime or""))or 1e9)>=(tonumber(P:GetAttribute(d.MeterMax or""))or 0)*0.4 and c:GetAttribute(d.ToggleAttribute or id)~=true and P:GetAttribute(d.ToggleAttribute or id)~=true)and(not d.Heal or d.Damage or h.Health<h.MaxHealth*0.7)then
                 local _,cd=C.Call(skills.GetCooldown,id);local _,can=C.Call(skills.CanAfford,id)
                 if(tonumber(cd)or 0)<=0 and can then F.NextSkill=os.clock()+C.Jitter(0.5,0.9);F.Skill[id]=os.clock()+math.max(tonumber(d.Cooldown)or 1,2)+C.Jitter(0,0.6);F.Casts=(F.Casts or 0)+1;F.LastSkill=id;C.Call(skills.Cast,id);return end
@@ -472,7 +486,7 @@ local function installCombat(C)
         S.Session.Deaths+=1;F.Target=nil;F.Resting=false;C.Alert("Death","You died",C.Activity or"");task.wait(2.5);local stones=0;for _,o in ipairs(C.D("Inventory","Consumables")and C.D("Inventory","Consumables"):GetChildren()or{})do if o.Name:find("Resurrect")and o:IsA("ValueBase")then stones+=tonumber(o.Value)or 0 end end
         if C.On("UseRevive")and stones>0 then C.Ask("Revive",{Use=true})elseif C.On("AutoRespawn")then C.Ask("Revive",{Use=false})end end)end
     C.Connect(P.CharacterAdded,function(c)onDeath(c:WaitForChild("Humanoid"))end);local _,me=C.Me();if me then onDeath(me)end
-    function F.Tick()if os.clock()<(F.Next or 0)then return end;F.Next=os.clock()+2;F.Say();if F.Changed then F.Changed=false;C.Save()end;if F.Target and(os.clock()-F.TargetAt>2 or not F.Alive(F.Target))then F.Target=nil end end
+    function F.Tick()if os.clock()<(F.Next or 0)then return end;F.Next=os.clock()+2;unform();F.Say();if F.Changed then F.Changed=false;C.Save()end;if F.Target and(os.clock()-F.TargetAt>2 or not F.Alive(F.Target))then F.Target=nil end end
     return F
 end
 
@@ -558,7 +572,7 @@ local function installGear(C)
     local S,P=C.S,C.P
     local F={Name="Gear",Bad={}};C.Gear=F;local R,U,RC=C.Mod("Data.Rarities"),C.Mod("Data.Upgrades"),C.Mod("Data.Recipes")
     local items={"None"};for _,id in ipairs(RC.Order)do if RC.OnFloor(id)and not RC.Locked(id)then table.insert(items,id)end end
-    local wear=C.Section("Gear","Weapon and Armor");C.Toggle(wear,"Auto Equip Best","AutoEquip");C.Toggle(wear,"Auto Upgrade Weapon","AutoUpgrade");C.Number(wear,"Upgrade To +","UpgradeTo",1,20);C.Toggle(wear,"Craft Better Gear","AutoCraft");C.Toggle(wear,"Work Towards One Item","WorkTowards",nil,"Farms what is missing, then crafts it");C.Drop(wear,"Item","CraftItem",items);C.Label(wear,"CraftInfo","No item picked")
+    local wear=C.Section("Gear","Weapon and Armor");C.Toggle(wear,"Auto Equip Best","AutoEquip");C.Toggle(wear,"Auto Upgrade Weapon","AutoUpgrade");C.Number(wear,"Upgrade To +","UpgradeTo",1,20);C.Label(wear,"UpgradeInfo","Auto Upgrade is off");C.Toggle(wear,"Craft Better Gear","AutoCraft");C.Toggle(wear,"Work Towards One Item","WorkTowards",nil,"Farms what is missing, then crafts it");C.Drop(wear,"Item","CraftItem",items);C.Label(wear,"CraftInfo","No item picked")
     local sell=C.Section("Gear","Selling","Right");C.Toggle(sell,"Auto Sell","AutoSell",nil,"Keeps equipped, locked, favourite and upgraded gear");C.Toggle(sell,"Dismantle Weapons for Crystals","AutoDismantle");C.Multi(sell,"Rarities","SellRarities",{"Common","Uncommon","Rare","Epic"},false);C.Number(sell,"Start at Pieces","SellAt",1,50);C.Input(sell,"Never Go Below Marks","KeepMarks","0",nil,true)
     local free=C.Section("Gear","Free Rewards");C.Toggle(free,"Auto Redeem Codes","AutoCodes");C.Button(free,"Redeem Active Codes","RedeemNow",function()F.Codes(true)end);C.Toggle(free,"Auto Shrine","AutoShrine",nil,"Prays when the timer is ready");C.Label(free,"FreeInfo","Codes: not checked")
     local function read(o,n)local v=o:FindFirstChild(n);return v and v:IsA("ValueBase")and v.Value or nil end
@@ -576,6 +590,14 @@ local function installGear(C)
     function F.Owned()if os.clock()<(F.OwnedUntil or 0)then return F.OwnedOne end;F.OwnedUntil=os.clock()+1;F.OwnedOne=false;for _,i in ipairs((S.UseBow or S.UseStaff)and F.List("Weapons")or{})do if C.Combat.Wanted(i.Data)and(i.Data.LevelRequirement or 1)<=C.Level()then F.OwnedOne=true end end;return F.OwnedOne end
     local function fits(d,cat)if(d.LevelRequirement or 1)>C.Level()then return false end;if cat=="Weapons"and F.Owned()then return C.Combat.Wanted(d)==(S.UseStaff or C.Combat.Arrows()>0)end;return cat~="Weapons"or d.Projectile==nil or C.On("AllowRanged")end
     function F.Best(cat,slot,blade)local best;for _,i in ipairs(F.List(cat))do if(blade and i.Data.Projectile==nil and(i.Data.LevelRequirement or 1)<=C.Level()or not blade and fits(i.Data,cat))and(not slot or i.Data.Slot==slot)and(not best or i.Score>best.Score or i.Score==best.Score and i.Worn)then best=i end end;return best end
+    local function crystal(i)return U.Crystals[i.Rarity]end
+    -- The level a weapon would get to with the crystals and Marks we have, counting tries that fail.
+    local function reachable(i)
+        local up=i.Up;if not C.On("AutoUpgrade")or i.Data.Upgradeable==false or not crystal(i)then return up end;local left,marks=F.Have(crystal(i)),C.Marks()-S.KeepMarks
+        while up<S.UpgradeTo do local tries=1/U.Chance(up);left-=tries;marks-=U.Fee(up,i.Rarity)*tries;if left<0 or marks<0 then break end;up+=1 end;return up
+    end
+    -- The weapon that ends up strongest once upgraded, so a better one isn't passed over for being +0. A swap has to be worth it.
+    function F.Promise()local best,top;for _,i in ipairs(F.List("Weapons"))do if fits(i.Data,"Weapons")then local v=i.Score/U.Multiplier(i.Up,i.Merge)*U.Multiplier(reachable(i),i.Merge)*(i.Worn and 1.05 or 1);if not top or v>top then best,top=i,v end end end;return best end
     local function inv(action,id)local r=C.Ask("Inventory",{Action=action,Id=id});if not r.ok and not r.success then F.Bad[id]=os.clock()+60;C.H.Errors.Equip=tostring(r.message)end;return r end
     function F.Equip(only)
         for _,k in ipairs({{"Weapons","Equip"},{"Armors","EquipArmor"}})do local b=F.Best(k[1]);if b and not b.Worn and b.Score>0 and(F.Bad[b.Key]or 0)<os.clock()then inv(k[2],b.Key);task.wait(C.Jitter(0.4,0.5))end;if only then return end end
@@ -595,24 +617,32 @@ local function installGear(C)
     -- Mobs that drop what the picked item still needs.
     function F.Hunt()if not(S.WorkTowards and RC.List[S.CraftItem])then return end;local _,hunt=F.Missing(S.CraftItem);if #hunt>0 then return hunt[1][1]end end
     local function junk()
-        local best={};for _,c in ipairs({"Weapons","Armors"})do local b=F.Best(c);if b then best[b.Key]=true end end;local blade=(S.UseBow or S.UseStaff)and F.Best("Weapons",nil,true);if blade then best[blade.Key]=true end;local out={Weapons={},Other={}}
+        local best={};for _,c in ipairs({"Weapons","Armors"})do local b=F.Best(c);if b then best[b.Key]=true end end;local next_=F.Promise();if next_ then best[next_.Key]=true end;local blade=(S.UseBow or S.UseStaff)and F.Best("Weapons",nil,true);if blade then best[blade.Key]=true end;local out={Weapons={},Other={}}
         for _,cat in ipairs({"Weapons","Armors","Accessories"})do local bySlot={};for _,i in ipairs(F.List(cat))do local top=cat=="Accessories"and F.Best(cat,i.Data.Slot);if S.SellRarities[i.Rarity]and not i.Worn and not i.Kept and not best[i.Key]and not(top and top.Key==i.Key)and i.Data.Untradeable~=true and(F.Bad[i.Key]or 0)<os.clock()then table.insert(cat=="Weapons"and C.On("AutoDismantle")and out.Weapons or out.Other,i)end end end;return out
     end
-    local function crystal(i)return U.Crystals[i.Rarity]end
-    local function upgradable()
-        if not C.On("AutoUpgrade")then return end;for _,i in ipairs(F.List("Weapons"))do if i.Worn and i.Data.Upgradeable~=false and i.Up<S.UpgradeTo then local fee=U.Fee(i.Up,i.Rarity);if crystal(i)and F.Have(crystal(i))>=1 and C.Spare(fee)and(F.Bad["up"..i.Key]or 0)<os.clock()then return i end end end
+    local function upgradable(few)
+        if not C.On("AutoUpgrade")then return end;local pick=C.On("AutoEquip")and F.Promise();for _,i in ipairs(F.List("Weapons"))do if(pick and i.Key==pick.Key or not pick and i.Worn)and i.Data.Upgradeable~=false and i.Up<S.UpgradeTo then local fee=U.Fee(i.Up,i.Rarity);if crystal(i)and F.Have(crystal(i))>=(few or 1)and C.Spare(fee)and(F.Bad["up"..i.Key]or 0)<os.clock()then return i end end end
+    end
+    -- What Auto Upgrade is doing, or what it is waiting for.
+    function F.News()
+        if not C.On("AutoUpgrade")then return"Auto Upgrade is off"end;local i=C.On("AutoEquip")and F.Promise();if not i then for _,w in ipairs(F.List("Weapons"))do if w.Worn then i=w end end end;if not i then return"No weapon to upgrade"end
+        local name=(i.Data.DisplayName or i.Id).." +"..i.Up;if i.Data.Upgradeable==false or not crystal(i)then return name.." can't be upgraded"end;if i.Up>=S.UpgradeTo then return name.." is done. Raise Upgrade To + to go on"end
+        local fee=U.Fee(i.Up,i.Rarity);return name..(F.Have(crystal(i))<1 and" needs a "..crystal(i):gsub("(%l)(%u)","%1 %2")or not C.Spare(fee)and" needs "..fee.." Marks"or" is next, up to +"..S.UpgradeTo)
     end
     -- One errand at a time: true while there is something to walk to or finish.
     local function at(place,reach,why,job,fn)local spot=C.Travel.Place(place);if not spot then return false end;if C.Go(spot,reach,why)then C.Halt();C.Job(job,fn)elseif C.Stuck(spot,60)then F.Next=os.clock()+180;return false end;return true end
-    function F.Errand(just)
+    -- A bow without arrows can't wait for the quests to be done.
+    function F.LowArrows()return(S.UseBow and F.Owned()or C.On("BuyArrows")and C.Combat.Bow(C.Combat.Weapon()))and C.Combat.Arrows()<S.ArrowsBelow and(C.Marks()-S.KeepMarks)//(stock("Arrow")or 3)>=20 end
+    -- In a hurry, with a boss up: only arrows, or an upgrade with crystals for a few tries.
+    function F.Errand(hurry)
         local now=os.clock();if C.H.Jobs.Forge or C.H.Jobs.Merchant or C.H.Jobs.Shrine then return true end;if now<(F.Next or 0)then return false end;local _,_,root=C.Me();if C.Zone(root.Position)~="World"then return false end
         if not F.Task or now>=(F.Look or 0)then
             F.Look=now+4;F.Task=nil
-            if(S.UseBow and F.Owned()or C.On("BuyArrows")and C.Combat.Bow(C.Combat.Weapon()))and C.Combat.Arrows()<S.ArrowsBelow then local n=math.min(S.ArrowsBelow-C.Combat.Arrows()+100,(C.Marks()-S.KeepMarks)//(stock("Arrow")or 3));if n>=20 then F.Task={"Buy",{{"Arrow",n}}}end end
-            local id=not F.Task and target();if id then local buy,hunt,cost=F.Missing(id);if #hunt==0 and C.Spare(cost)then F.Task=#buy>0 and{"Buy",buy}or{"Craft",id}end end
-            if not F.Task then local up=upgradable();if up then F.Task={"Upgrade",up}end end
-            if not F.Task and(C.On("AutoSell")or C.On("AutoDismantle"))then local j=junk();if C.On("AutoDismantle")and #j.Weapons>0 and(#j.Weapons+#j.Other>=S.SellAt or #j.Weapons>=S.SellAt)and C.Spare(U.DismantleMarks)then F.Task={"Dismantle",j.Weapons}elseif C.On("AutoSell")and #j.Other>=S.SellAt then F.Task={"Sell",j.Other}end end
-            if not F.Task and C.On("AutoShrine")and C.Floor()==1 and(tonumber(P:GetAttribute("PrayReadyAt"))or 0)<C.Now()then F.Task={"Pray"}end
+            if F.LowArrows()then local n=math.min(S.ArrowsBelow-C.Combat.Arrows()+100,(C.Marks()-S.KeepMarks)//(stock("Arrow")or 3));F.Task={"Buy",{{"Arrow",n}}}end
+            local id=not F.Task and not hurry and target();if id then local buy,hunt,cost=F.Missing(id);if #hunt==0 and C.Spare(cost)then F.Task=#buy>0 and{"Buy",buy}or{"Craft",id}end end
+            if not F.Task then local up=upgradable(hurry and 3);if up then F.Task={"Upgrade",up}end end
+            if not F.Task and not hurry and(C.On("AutoSell")or C.On("AutoDismantle"))then local j=junk();if C.On("AutoDismantle")and #j.Weapons>0 and(#j.Weapons+#j.Other>=S.SellAt or #j.Weapons>=S.SellAt)and C.Spare(U.DismantleMarks)then F.Task={"Dismantle",j.Weapons}elseif C.On("AutoSell")and #j.Other>=S.SellAt then F.Task={"Sell",j.Other}end end
+            if not F.Task and not hurry and C.On("AutoShrine")and C.Floor()==1 and(tonumber(P:GetAttribute("PrayReadyAt"))or 0)<C.Now()then F.Task={"Pray"}end
             if not F.Task then F.Next=now+4 end
         end
         local t=F.Task;if not t then return false end
@@ -646,7 +676,7 @@ local function installGear(C)
         local now=os.clock();if(S.UseBow or S.UseStaff or C.On("AutoEquip"))and now>=(F.NextWear or 0)then F.NextWear=now+5;C.Job("Equip",function()F.Equip(not C.On("AutoEquip"))end)end
         if C.On("AutoLearn")and now>=(F.NextLearn or 0)then F.NextLearn=now+3;C.Job("Learn",function()if not F.Learn()then F.NextLearn=os.clock()+20 end end)end
         if C.On("AutoCodes")and now>=(F.NextCodes or 0)then F.NextCodes=now+1800;C.Job("Codes",F.Codes)end
-        if now>=(F.NextInfo or 0)then F.NextInfo=now+2;local id=S.CraftItem;if RC.List[id]then local rows={(RC.Item(id)and RC.Item(id).DisplayName or id).." · level "..RC.Level(id).." · "..(RC.List[id].Marks or 0).." Marks"};for _,m in ipairs(RC.List[id].Materials or{})do table.insert(rows,m[1].." "..F.Have(m[1]).."/"..m[2])end;C.Say("CraftInfo",table.concat(rows,"\n"))else C.Say("CraftInfo","No item picked")end end
+        if now>=(F.NextInfo or 0)then F.NextInfo=now+2;C.Say("UpgradeInfo",F.News());local id=S.CraftItem;if RC.List[id]then local rows={(RC.Item(id)and RC.Item(id).DisplayName or id).." · level "..RC.Level(id).." · "..(RC.List[id].Marks or 0).." Marks"};for _,m in ipairs(RC.List[id].Materials or{})do table.insert(rows,m[1].." "..F.Have(m[1]).."/"..m[2])end;C.Say("CraftInfo",table.concat(rows,"\n"))else C.Say("CraftInfo","No item picked")end end
     end
     return F
 end
@@ -758,6 +788,21 @@ local function installFarm(C)
     local function takeFrom()
         if os.clock()<(F.NextOffer or 0)then return F.Offer end;F.NextOffer=os.clock()+3;F.Offer=nil;local room=F.Room();if room<=0 then return end;local list=F.Offers();if #list>0 and S.QuestOrder=="Best XP"and not any(S.PickQuests)then list=F.Choose(list,room)or list end;F.Offer=list[1]and{Board=list[1].Board,At=list[1].At,List=list}or nil;return F.Offer
     end
+    -- A picked quest on a board takes the place of one that wasn't picked and hasn't been started.
+    local function swap(active)
+        if any(S.PickQuests)and F.Room()<=0 and os.clock()>=(F.NextSwap or 0)then F.NextSwap=os.clock()+10;for _,q in ipairs(active)do if q.Done==0 and not S.PickQuests[q.Def.Name]and #F.Offers()>0 then C.Job("Drop quest",function()local r=C.Ask("Quests",{Action="Abandon",Id=q.Id});if not r.ok then H.Errors.Quest=tostring(r.message)end;F.NextOffer=0 end);return true end end end;return false
+    end
+    -- Goes to the board with the best quests on offer and takes them.
+    local function collect()
+        local o=takeFrom();if not o then return false end
+        if C.Go(o.At,18,"Going to the quest board")then C.Halt();C.Job("Quests",function()F.Offer=nil;F.NextOffer=0
+            for _,q in ipairs(o.List)do if q.Board==o.Board then if F.Room()<=0 then break end;local r=C.Ask("Quests",{Action="Take",Id=q.Id,Pinned=true});F.LastTake=r;if not r.ok then F.Bad[q.Id]=os.clock()+300;H.Errors.Quest=tostring(r.message)end;task.wait(C.Jitter(0.4,0.8))end end end)
+        elseif C.Stuck(o.At,45)then F.NextOffer=os.clock()+120;F.Offer=nil end;return true
+    end
+    -- With Auto Boss: only picks up the quests that were picked by hand, and leaves the fighting to the boss farm.
+    function F.Collect()
+        if H.Jobs.Quests then C.Doing("Taking quests");return true end;if not(C.On("AutoQuest")and any(S.PickQuests))then return false end;return swap(F.Active())or F.Room()>0 and collect()
+    end
     function F.Quest()
         if H.Jobs.Quests then C.Doing("Taking quests");return true end;local active={};for _,q in ipairs(F.Active())do if worth(q.Def.Objective.Mob)then table.insert(active,q)end end
         -- Every place taken by quests we won't do: give up the ones not started, or else the least advanced, so new ones fit.
@@ -765,16 +810,12 @@ local function installFarm(C)
             if #F.Offers()>0 then local drop={};for _,o in ipairs(folder("Active"):GetChildren())do local d=Q.Definitions[o.Name];if d and d.Objective.Kind=="Defeat"and Q.OnThisFloor(o.Name)then table.insert(drop,{Id=o.Name,Done=tonumber(o.Value)or 0})end end;table.sort(drop,function(a,b)return a.Done<b.Done end)
                 if drop[1]then C.Job("Drop quest",function()for i,q in ipairs(drop)do if i==1 or q.Done==0 then local r=C.Ask("Quests",{Action="Abandon",Id=q.Id});if r.ok then F.Bad[q.Id]=os.clock()+900 else H.Errors.Quest=tostring(r.message)end;task.wait(C.Jitter(0.4,0.5))end end;F.NextOffer=0 end);return true end end end
         if S.DropQuests and os.clock()>=(F.NextDrop or 0)then F.NextDrop=os.clock()+20;for _,q in ipairs(active)do local info=B.Info(q.Def.Objective.Mob);if info and(info.level or 1)>C.Level()+math.max(S.QuestLevels,S.LevelsAbove)+3 and not(q.Def.Miniboss and F.Beatable(q.Def.Objective.Mob))then F.Bad[q.Id]=os.clock()+900;C.Job("Drop quest",function()C.Ask("Quests",{Action="Abandon",Id=q.Id})end);return true end end end
-        -- A picked quest on a board takes the place of one that wasn't picked and hasn't been started.
-        if any(S.PickQuests)and F.Room()<=0 and os.clock()>=(F.NextSwap or 0)then F.NextSwap=os.clock()+10;for _,q in ipairs(active)do if q.Done==0 and not S.PickQuests[q.Def.Name]and #F.Offers()>0 then C.Job("Drop quest",function()local r=C.Ask("Quests",{Action="Abandon",Id=q.Id});if not r.ok then H.Errors.Quest=tostring(r.message)end;F.NextOffer=0 end);return true end end end
+        if swap(active)then return true end
         -- Everything held is finished before going back to a board, unless refilling is switched on. Picked quests come before ones that weren't.
-        local mine=any(S.PickQuests);for _,q in ipairs(active)do mine=mine and not S.PickQuests[q.Def.Name]end;if #active==0 or S.QuestRefill or mine then local o=takeFrom()
-            if o then if C.Go(o.At,18,"Going to the quest board")then C.Halt();C.Job("Quests",function()F.Offer=nil;F.NextOffer=0
-                for _,q in ipairs(o.List)do if q.Board==o.Board then if F.Room()<=0 then break end;local r=C.Ask("Quests",{Action="Take",Id=q.Id,Pinned=true});F.LastTake=r;if not r.ok then F.Bad[q.Id]=os.clock()+300;H.Errors.Quest=tostring(r.message)end;task.wait(C.Jitter(0.4,0.8))end end end)
-            elseif C.Stuck(o.At,45)then F.NextOffer=os.clock()+120;F.Offer=nil end;return true end end
+        local mine=any(S.PickQuests);for _,q in ipairs(active)do mine=mine and not S.PickQuests[q.Def.Name]end;if (#active==0 or S.QuestRefill or mine)and collect()then return true end
         -- A boss far away waits until the ordinary quests are done.
         if #active>0 then local kinds,raid={},nil;for _,q in ipairs(active)do local id=q.Def.Objective.Mob;local info=B.Info(id);if info and info.boss then local s=F.Spawn(id);if s and s.Up and F.Reachable(id)then local _,_,root=C.Me();if C.Flat(s.At,root.Position)<500 then F.Raid(id);return true end;raid=raid or id end else kinds[id]=true end end
-            if any(kinds)and F.Hunt(kinds,"Quest:",{AnyLevel=true})then return true end;if raid then F.Raid(raid);return true end end
+            if any(kinds)and F.Hunt(kinds,"Quest:",{AnyLevel=true})then return true end;if raid then local s=F.Spawn(raid);if s and not s.Up and s.Back>60 and C.Gear.Errand()then return true end;F.Raid(raid);return true end end
         return false
     end
     C.Watch=function()local done=folder("Completed");if not done or F.Watching==done then return end;F.Watching=done;local function hook(o,new)if new then S.Session.Quests+=1;C.Alert("Quest","Quest done",(Q.Definitions[o.Name]or{}).Name or o.Name)end;C.Connect(o.Changed,function()S.Session.Quests+=1;C.Alert("Quest","Quest done",(Q.Definitions[o.Name]or{}).Name or o.Name)end)end;for _,o in ipairs(done:GetChildren())do hook(o)end;C.Connect(done.ChildAdded,function(o)hook(o,true)end)end
@@ -804,8 +845,10 @@ local function installFarm(C)
         if to~=mine then if mine=="Cave"then return F.LeaveCave()elseif to=="Igris"then return mine=="Halls"and F.Honor()or mine~="Halls"and F.Halls(true)elseif mine=="Halls"then return F.Halls(false)elseif to=="Cave"then return F.Grave()end;return F.Halls(to=="Halls")end
         for _,m in ipairs(B.Mobs:GetChildren())do if B.Type(m)==id and B.Alive(m)and(B.Skip[m]or 0)<os.clock()then B.Fight(m,"Boss:");return true end end;local go=mine=="Halls"and F.Inside or C.Go;if go(s.At,s.Up and 25 or 45,"Going to "..id)then C.Doing(("Waiting for %s · %ds"):format(id,math.max(0,s.Back)))elseif C.Stuck(s.At,60)then F.Bad["boss"..id]=os.clock()+(F.Only()and 5 or 300);C.Move.PlanFor=nil end;return true
     end
+    -- The boss of a picked quest we hold.
+    local function asked(id)if C.On("AutoQuest")then for _,q in ipairs(F.Active())do if q.Def.Objective.Mob==id and S.PickQuests[q.Def.Name]then return true end end end;return false end
     function F.Boss()
-        local idle=F.Only()or not(C.On("AutoFarm")or C.On("AutoQuest")or C.On("FarmMaterial"));local pick,top;for _,id in ipairs(bosses)do if(not any(S.Bosses)or S.Bosses[id])and F.Beatable(id)and(S.AutoBoss or easy(id))and F.Reachable(id)and(F.Bad["boss"..id]or 0)<os.clock()then local s=F.Spawn(id);if s and(s.Up or(s.Back>-20 or F.Only())and not s.Never and(s.Back<25+distance(id)/22 or idle))then local v=(B.Info(id).experience or 0)/((B.Info(id).health or 1)/B.Dps()+math.max(distance(id)/28,s.Up and 0 or math.max(s.Back,0)+15));if id==F.Raiding then v*=2 end;if not top or v>top then pick,top=id,v end end end end
+        local idle=F.Only()or not(C.On("AutoFarm")or C.On("AutoQuest")or C.On("FarmMaterial"));local pick,top;for _,id in ipairs(bosses)do if(not any(S.Bosses)or S.Bosses[id]or asked(id))and F.Beatable(id)and(S.AutoBoss or easy(id))and F.Reachable(id)and(F.Bad["boss"..id]or 0)<os.clock()then local s=F.Spawn(id);if s and(s.Up or(s.Back>-20 or F.Only())and not s.Never and(s.Back<25+distance(id)/22 or idle))then local v=(B.Info(id).experience or 0)/((B.Info(id).health or 1)/B.Dps()+math.max(distance(id)/28,s.Up and 0 or math.max(s.Back,0)+15));if id==F.Raiding then v*=2 end;if asked(id)then v*=s.Up and 100 or 2 end;if not top or v>top then pick,top=id,v end end end end
         F.Raiding=pick;return pick~=nil and F.Raid(pick)
     end
     -- The Root Halls lie below the tower, behind a door that has to be used.
@@ -901,22 +944,37 @@ local function installFarm(C)
         if B.Rest()then return end;local inside=C.Zone(root.Position)=="Halls"
         if C.On("AttackNear")and(not B.Target or not B.Alive(B.Target))then for _,m in ipairs(B.Mobs:GetChildren())do if B.Alive(m)and(B.Skip[m]or 0)<os.clock()then local d=C.Flat(B.Root(m).Position,root.Position);if d<12 or d<30 and m:GetAttribute("ChasingPlayer")==P.Name then B.Fight(m,"Fighting back:");return end end end end
         if B.Target and B.Alive(B.Target)and C.Flat(B.Root(B.Target).Position,root.Position)<(B.Ranged(B.Weapon())and B.Reach()+10 or 25)then local m=B.Target;if not F.Keep or F.Keep~=m then F.Keep=m;F.KeepAt=os.clock()end;local d=B.Info(B.Type(m));if os.clock()-F.KeepAt<(d and d.boss and 900 or 45)then B.Fight(m);return end;B.Skip[m]=os.clock()+60;B.Target=nil end
-        if H.Jobs.Unseal or F.Unseal()then return end;if F.Only()and S.UseBow and B.Arrows()<20 and not(B.Target and B.Alive(B.Target))and C.Gear.Errand(true)then return end;if F.Only()then if not F.Boss()then C.Halt();local near=not any(S.Bosses);for id in pairs(S.Bosses)do near=near or F.Spawn(id)~=nil end;C.Doing(near and((F.Bad.bossIgris or 0)>os.clock()and S.Bosses.Igris and F.Refused and"Igris: "..F.Refused or"Waiting for a boss")or"The bosses you picked are on another floor")end;return end
-        if C.On("QuestChests")and F.Chest()then return end;if C.Gear.Errand()then return end;if C.Travel.Unlock()then return end
+        if H.Jobs.Unseal or F.Unseal()then return end;if F.Only()and S.UseBow and B.Arrows()<20 and not(B.Target and B.Alive(B.Target))and C.Gear.Errand(true)then return end;
+        -- Auto Quest next to Auto Boss: the picked quests come first and their bosses if they are up, then the blacksmith, then other bosses.
+        if F.Only()and C.On("AutoQuest")then if F.Collect()then return end;local s=F.Raiding and F.Spawn(F.Raiding);if not(s and s.Up and asked(F.Raiding))and C.Gear.Errand(s~=nil and(s.Up or s.Back<45))then return end end
+        if F.Only()then if not F.Boss()then C.Halt();local near=not any(S.Bosses);for id in pairs(S.Bosses)do near=near or F.Spawn(id)~=nil end;C.Doing(near and((F.Bad.bossIgris or 0)>os.clock()and S.Bosses.Igris and F.Refused and"Igris: "..F.Refused or"Waiting for a boss")or"The bosses you picked are on another floor")end;return end
+        -- With Auto Quest the quests are done first, and gear gets its turn when there is none left to do or take.
+        local after=C.On("AutoQuest")and not S.PlayForMe;if C.On("QuestChests")and F.Chest()then return end;if(not after or C.Gear.LowArrows())and C.Gear.Errand()then return end;if C.Travel.Unlock()then return end
         if(inside and not C.On("RootHalls")or C.Zone(root.Position)=="Igris")and not(S.AutoBoss and F.Deep())and F.Halls(false)then return end;if C.Zone(root.Position)=="Cave"and not C.On("AutoBoss")then F.LeaveCave();return end
         if S.AutoBoss and F.Boss()then return end
         -- Nothing but Lazy lives in his arena, so go back out for anything else.
         if C.Zone(root.Position)=="Azure"and(C.On("AutoQuest")or C.On("AutoFarm")or C.On("FarmMaterial")or C.On("AutoBoss"))and not(C.On("AutoQuest")and folder("Active")and folder("Active"):FindFirstChild("MinibossLazy"))then C.Go(Vector3.new(2227,17,838),20,"Leaving the arena");return end
         if C.On("RootHalls")and not inside and C.Floor()<=2 and C.Level()>=S.HallsFrom and F.Halls(true)then return end
         local need=C.Gear.Hunt()or C.On("FarmMaterial")and S.Material~="None"and S.Material;if need and drops[need]then local kinds={};for _,id in ipairs(drops[need])do if local_[id]and(not B.Info(id).boss or F.Reachable(id)and F.Spawn(id).Up)then kinds[id]=true end end;if any(kinds)and F.Hunt(kinds,"For "..need..":")then return end end
-        if C.On("AutoQuest")and(F.Story()or F.Quest())then return end;if C.On("AutoBoss")and not S.AutoBoss and F.Boss()then return end
+        if C.On("AutoQuest")and(F.Story()or F.Quest())then return end;if after and C.Gear.Errand()then return end;if C.On("AutoBoss")and not S.AutoBoss and F.Boss()then return end
         if C.On("AutoFarm")and(not C.On("AutoQuest")or S.FarmBetween or S.PlayForMe)or C.On("RootHalls")and inside then if F.Hunt(any(S.Mobs)and not(inside and C.On("RootHalls"))and S.Mobs or nil,"Fighting")then return end;local best;for _,id in ipairs(mobNames)do local d=B.Info(id);if(d.level or 1)<=C.Level()+S.LevelsAbove and(B.Away[id]or 0)<os.clock()and #areas(id)>0 and(not best or d.level>B.Info(best).level)then best=id end end;if best and F.Search(best)then return end end
         C.Halt();C.Doing(C.On("AutoQuest")and(any(S.PickQuests)and"Waiting for your quests to be on a board"or"Waiting for new quests")or C.On("AutoBoss")and"Waiting for a boss"or"Idle")
     end
     task.spawn(function()while H.Alive do task.wait(0.08);setthreadidentity(8);if H.Ready then local ok,err=xpcall(F.Step,debug.traceback);if not ok and H.Alive then C.Error("Farm",err);task.wait(1)end end end end)
+    -- What is going on besides the main line: held quests, when boards change, and the next upgrade.
+    local function clock(s)s=math.max(math.floor(s),0);return("%d:%02d"):format(s//60,s%60)end
+    local function details()
+        local rows={};if C.On("AutoQuest")then
+            for _,q in ipairs(F.Active())do local id=q.Def.Objective.Mob;local s=(B.Info(id)or{}).boss and F.Spawn(id);local note=s and(s.Up and" · boss is up"or s.Back>0 and" · boss back in "..clock(s.Back)or" · boss is down")or""
+                if not S.AutoBoss and not worth(id)then note=" · needs Auto Boss"end;table.insert(rows,("%s %d/%d%s"):format((q.Def.Name:gsub("^Miniboss: ","")),q.Done,q.Def.Objective.Count or 1,note))end
+            if #rows==0 then table.insert(rows,"No quests held")end;local now=C.Now();table.insert(rows,"New quests in "..clock(Q.SecondsLeft(now))..((any(S.PickQuests)or S.BossQuests)and" · boss quests in "..clock(Q.MinibossSecondsLeft(now))or""))
+        end
+        local id=S.AutoBoss and F.Raiding;local s=id and F.Spawn(id);if s and not asked(id)then table.insert(rows,"Next boss: "..id..(s.Up and" · up"or" · back in "..clock(s.Back)))end
+        if C.On("AutoUpgrade")then table.insert(rows,"Upgrade: "..C.Gear.News())end;local f=B.Form and C.Mod("Data.Skills").Get(B.Form);if f then table.insert(rows,f.Name.." is on")end;return#rows>0 and"\n"..table.concat(rows,"\n")or""
+    end
     function F.Tick()
         if os.clock()<(F.Next or 0)then return end;F.Next=os.clock()+1;C.Watch();local st=S.Session;local need=C.Need()
-        C.Say("Progress",("%s\nLevel %d · %d of %d XP\nMarks %d · kills %d · quests %d · chests %d\n%d minutes"):format(C.Activity or"Idle",C.Level(),C.V("Progression","Experience")or 0,need,C.Marks(),st.Kills,st.Quests,st.Chests,(os.time()-st.Started)//60))
+        C.Say("Progress",("%s%s\nLevel %d · %d of %d XP\nMarks %d · kills %d · quests %d · chests %d\n%d minutes"):format(C.Activity or"Idle",details(),C.Level(),C.V("Progression","Experience")or 0,need,C.Marks(),st.Kills,st.Quests,st.Chests,(os.time()-st.Started)//60))
         local rows={};for _,id in ipairs(bosses)do local s=F.Spawn(id);local d=B.Info(id);if s then table.insert(rows,("%s · Lv %d · %s"):format(id,d and d.level or 0,s.Up and"up"or s.Back>0 and("%d:%02d"):format(s.Back//60,s.Back%60)or"down"));local was=F.Was and F.Was[id];F.Was=F.Was or{};if was==false and s.Up then C.Alert("Boss spawned",id.." is up","Level "..(d and d.level or"?"))end;F.Was[id]=s.Up end end;C.Say("BossTimers",#rows>0 and table.concat(rows,"\n")or"No bosses on this floor")
         if S.PlayForMe and C.V("StarterPending")==true and os.clock()>=(F.NextStarter or 0)then F.NextStarter=os.clock()+15;C.Job("First weapon",function()C.Ask("Creator",{Action="ChooseStarter",Weapon=S.UseBow and"Bow"or S.FirstWeapon})end)end
     end
