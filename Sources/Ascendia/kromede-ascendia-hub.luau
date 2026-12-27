@@ -689,7 +689,7 @@ local function installFarm(C)
     -- Bosses
     function F.Spawn(id)local best;local mine=id=="Vespera"and P:GetAttribute("InVespera");for _,s in ipairs(spawns and spawns:GetChildren()or{})do if s:GetAttribute("MobType")==id and(not mine or s.Name=="VesperaCave"..tostring(mine))then local up=s:GetAttribute("Alive")==true;local back=(tonumber(s:GetAttribute("RespawnAt"))or 0)-C.Now();if not best or up then best={Up=up,Back=back,At=s:GetAttribute("Position"),Never=s:GetAttribute("NoRespawn")==true}end end end;return best end
     function F.Beatable(id)local d=B.Info(id);return d~=nil and S.Bosses[id]==true or d~=nil and(d.level or 1)<=C.Level()+S.BossAbove and(d.health or 0)/B.Dps()<900 end
-    function F.Reachable(id)local s=F.Spawn(id);if not s then return false end;local _,_,root=C.Me();local z,mine=C.Zone(s.At),C.Zone(root.Position);if z=="Cave"then return mine==z or C.Level()>=30 end;return z==mine or z=="Azure"or z=="World"and mine~="Igris"and(mine~="Halls"or not C.On("RootHalls")or S.Bosses[id]==true)or z~="Igris"and(C.On("RootHalls")and C.Level()>=S.HallsFrom or S.Bosses[id]==true and(C.Floor()~=1 or C.V("Defeated","Moonfang")==true))end
+    function F.Reachable(id)local s=F.Spawn(id);if not s then return false end;local _,_,root=C.Me();local z,mine=C.Zone(s.At),C.Zone(root.Position);if z=="Cave"then return mine==z or C.Level()>=30 end;if z=="Igris"or mine=="Igris"then return z==mine or z=="Igris"and S.Bosses[id]==true end;return z==mine or z=="Azure"or z=="World"and mine~="Igris"and(mine~="Halls"or not C.On("RootHalls")or S.Bosses[id]==true)or z~="Igris"and(C.On("RootHalls")and C.Level()>=S.HallsFrom or S.Bosses[id]==true and(C.Floor()~=1 or C.V("Defeated","Moonfang")==true))end
     -- Auto Boss switched on by hand means bosses and nothing else, and staying where the boss comes back.
     function F.Only()return S.AutoBoss==true and not S.PlayForMe end
     -- Vespera lives in a cave of her own: standing on her grave behind the angel statue drags us down to her.
@@ -701,7 +701,7 @@ local function installFarm(C)
     function F.LeaveCave()C.Halt();C.Doing("Leaving Vespera's cave");local ev=C.RS:FindFirstChild("VesperaEntry");if ev and os.clock()>=(F.NextLeave or 0)and C.Now()>=(tonumber(P:GetAttribute("CombatUntil"))or 0)then F.NextLeave=os.clock()+8;ev:FireServer("Leave")end;return true end
     function F.Raid(id)
         local s=F.Spawn(id);local _,_,root=C.Me();B.Home=s.At;if S.HealFirst and C.On("RunHeal")and B.HP()<90 and C.Flat(s.At,root.Position)<140 and C.Flat(s.At,root.Position)>45 and F.Healed~=id and os.clock()-(B.LastSwing or 0)>20 then F.Healed=id;B.TopUp=true;return true elseif C.Flat(s.At,root.Position)>200 then F.Healed=nil end;if C.Gate(root.Position,s.At)then C.Go(s.At,25,"Going to "..id);return true end;local to,mine=C.Zone(s.At),C.Zone(root.Position)
-        if to~=mine then if mine=="Cave"then return F.LeaveCave()elseif mine=="Halls"then return F.Halls(false)elseif to=="Cave"then return F.Grave()end;return F.Halls(to=="Halls")end
+        if to~=mine then if mine=="Cave"then return F.LeaveCave()elseif to=="Igris"then return mine=="Halls"and F.Honor()or mine~="Halls"and F.Halls(true)elseif mine=="Halls"then return F.Halls(false)elseif to=="Cave"then return F.Grave()end;return F.Halls(to=="Halls")end
         for _,m in ipairs(B.Mobs:GetChildren())do if B.Type(m)==id and B.Alive(m)and(B.Skip[m]or 0)<os.clock()then B.Fight(m,"Boss:");return true end end;local go=mine=="Halls"and F.Inside or C.Go;if go(s.At,s.Up and 25 or 45,"Going to "..id)then C.Doing(("Waiting for %s · %ds"):format(id,math.max(0,s.Back)))elseif C.Stuck(s.At,60)then F.Bad["boss"..id]=os.clock()+(F.Only()and 5 or 300);C.Move.PlanFor=nil end;return true
     end
     function F.Boss()
@@ -715,9 +715,12 @@ local function installFarm(C)
     local function deeper(o)local x=o;while x and x~=workspace do if x:GetAttribute("Role")=="exit"then return true end;x=x.Parent end;return false end
     function F.Halls(enter,down)
         if H.Jobs.Halls then return true end;if os.clock()<(F.NextHalls or 0)then return false end;local want=enter and{"EnterRootHalls","EnterSanctuary"}or{"LeaveRootHalls","ExitRootHalls","LeaveSanctuary"};local _,_,root=C.Me();local kind=enter and"in"or(down and"down"or"out")..tostring(low(root.Position))
-        if not F.Door or not F.Door.Parent or F.DoorIn~=kind then F.Door=nil;if os.clock()>=(F.NextDoor or 0)then F.NextDoor=os.clock()+2;local near;for _,o in ipairs(workspace:GetDescendants())do if o:IsA("ProximityPrompt")and(table.find(want,o.Name)or not enter and(o.Name:find("Exit")or o.Name:find("Leave")))then local at=spot(o);local d=(at-root.Position).Magnitude;if(enter or C.Zone(at)=="Halls"and low(at)==low(root.Position)and deeper(o)==(down==true))and(not near or d<near)then F.Door,F.DoorIn,near=o,kind,d end end end end end
-        local door=F.Door;local at=door and spot(door);if not at then if not enter then return down==true end;at=C.Floor()==2 and C.Travel.At("F2_B2")or C.Ground(2555,1500);if C.Go(at,20,"Going to the tower")then F.NextHalls=os.clock()+60 end;return true end
-        at=select(1,C.Ground(at.X,at.Z,at.Y+2));if C.Go(at,6,enter and"Going into the dungeon"or down and"Going down to the gallery"or"Leaving the dungeon")then C.Job("Halls",function()C.Halt();local from=root.Position;C.Prompt(door);local began=os.clock();local function moved()local _,_,r=C.Me();return r and(r.Position-from).Magnitude>120 end;repeat task.wait(0.3)until os.clock()-began>9 or moved();task.wait(1.5);if not moved()then F.NextHalls=os.clock()+(F.Only()and 15 or 120);H.Errors.Halls="The door didn't open"end end)elseif C.Stuck(at,45)then C.Move.PlanFor=nil;C.Move.BestAt=os.clock()end;return true
+        if not F.Door or not F.Door.Parent or F.DoorIn~=kind then F.Door=nil;if os.clock()>=(F.NextDoor or 0)then F.NextDoor=os.clock()+2;local near;for _,o in ipairs(workspace:GetDescendants())do if o:IsA("ProximityPrompt")and(table.find(want,o.Name)or not enter and(o.Name:find("Exit")or o.Name:find("Leave")))then local at=spot(o);local d=(at-root.Position).Magnitude;if(enter or C.Zone(at)==C.Zone(root.Position)and low(at)==low(root.Position)and deeper(o)==(down==true))and(not near or d<near)then F.Door,F.DoorIn,near=o,kind,d end end end end end
+        local door=F.Door;local at=door and spot(door);if not at then if not enter then return down==true end;if C.Floor()~=2 then if C.Go(C.Ground(2555,1500),20,"Going to the tower")then F.NextHalls=os.clock()+60 end;return true end
+            -- Floor 2's door only loads in once we are near, so walk on from the beacon the way it faces until it shows.
+            local b=C.Mod("Data.Beacons").List.F2_B2;local ahead=F.Ahead or 0;at=C.Travel.At("F2_B2")+(b and typeof(b.Look)=="Vector3"and b.Look or Vector3.new(0.346,0,-0.938))*ahead;if ahead>0 then at=C.Ground(at.X,at.Z,root.Position.Y+12)end
+            if C.Go(at,ahead>0 and 8 or 20,"Going to the tower")or ahead>0 and C.Stuck(at,12)then F.NextDoor=0;C.Move.Aim=nil;F.Ahead=ahead+26;if F.Ahead>250 then F.Ahead=nil;F.NextHalls=os.clock()+60;H.Errors.Halls="The tower door wasn't found"end end;return true end
+        at=select(1,C.Ground(at.X,at.Z,at.Y+2));if(not enter and C.Floor()==2 and F.Climb or C.Go)(at,6,enter and"Going into the dungeon"or down and"Going down to the gallery"or"Leaving the dungeon")then C.Job("Halls",function()C.Halt();local from=root.Position;C.Prompt(door);local began=os.clock();local function moved()local _,_,r=C.Me();return r and(r.Position-from).Magnitude>120 end;repeat task.wait(0.3)until os.clock()-began>9 or moved();task.wait(1.5);if not moved()then F.NextHalls=os.clock()+(F.Only()and 15 or 120);H.Errors.Halls="The door didn't open"end end)elseif C.Stuck(at,45)then C.Move.PlanFor=nil;C.Move.BestAt=os.clock()end;return true
     end
     -- No single path is found through the gallery, so it is walked room by room up to the boss door; from there the stairs lead down.
     function F.Rooms(root,at)
@@ -726,9 +729,62 @@ local function installFarm(C)
         if not F.Room then local near;for i,x in ipairs(list)do local gap=C.Flat(x.At,root.Position);if not near or gap<near then F.Room,near=i,gap end end end
         while list[F.Room]and C.Flat(list[F.Room].At,root.Position)<8 do F.Room+=1 end;return list[F.Room]and list[F.Room].At or at
     end
+    -- The Frozen Sanctuary is one tall tower: a stair along the outer wall, with ice across it until the platform below is cleared.
+    function F.Tower()local all=workspace:FindFirstChild("Sanctuaries");return all and(all:FindFirstChild("FrozenSanctuary"..tostring(P:GetAttribute("InSanctuary")or 1))or all:FindFirstChildWhichIsA("Model"))end
+    function F.Levels()
+        if F.LevelList and os.clock()-F.LevelsAt<5 then return F.LevelList end;local list,seen={},{};local tower=F.Tower();for _,x in ipairs(tower and tower:GetDescendants()or{})do if x:IsA("BasePart")and(x.Name:find("^Platform")or x.Name:find("^Landing")or x.Name:find("^Terrace")or x.Name:find("^Summit"))and math.min(x.Size.X,x.Size.Z)>6 then local at=x.Position+Vector3.new(0,x.Size.Y/2+3,0);local key=math.floor(at.Y/6);if not seen[key]then seen[key]=true;table.insert(list,at)end end end
+        table.sort(list,function(a,b)return a.Y<b.Y end);F.LevelList,F.LevelsAt=list,os.clock();return list
+    end
+    F.Path=game:GetService("PathfindingService"):CreatePath({AgentRadius=2.2,AgentHeight=5,AgentCanJump=true,WaypointSpacing=9})
+    local function route(from,to)local ok=pcall(F.Path.ComputeAsync,F.Path,from,to);if ok and F.Path.Status==Enum.PathStatus.Success then local list={};for _,p in ipairs(F.Path:GetWaypoints())do table.insert(list,p.Position+Vector3.new(0,3,0))end;return #list>1 and list or nil end end
+    -- Follows the stair to a spot above or below us. When the way is shut, whatever stands on this platform is fought first.
+    function F.Climb(at,reach,why)
+        local _,_,root=C.Me();local me=root.Position;if math.abs(at.Y-me.Y)<=14 then F.Route=nil;return C.Go(at,reach,why)end
+        if os.clock()<(F.Iced or 0)then local foe,near;for _,m in ipairs(B.Mobs:GetChildren())do if B.Alive(m)and(B.Skip[m]or 0)<os.clock()then local x=B.Root(m).Position;local d=C.Flat(x,me);if math.abs(x.Y-me.Y)<18 and d<160 and(not near or d<near)then foe,near=m,d end end end;if foe then F.Route=nil;F.Iced=os.clock()+4;B.Fight(foe,"Clearing the platform:");return false end end
+        local R=F.Route;if R and((R.To-at).Magnitude>6 or os.clock()-R.Made>25 or os.clock()-R.Seen>3 or(R.List[R.N]-me).Magnitude>32)then R=nil end
+        if not R then
+            if os.clock()<(F.NextRoute or 0)then C.Halt();C.Doing("Waiting for the stairs to open");return false end;local list=route(me,at);local up=at.Y>me.Y
+            if not list then local tries=0;local L=F.Levels();for i=up and 1 or #L,up and #L or 1,up and 1 or-1 do local x=L[i];if tries<3 and(up and x.Y>me.Y+10 and x.Y<at.Y+4 or not up and x.Y<me.Y-10 and x.Y>at.Y-4)then tries+=1;list=route(me,x);if list then break end end end end
+            if not list then F.Route=nil;F.Iced=os.clock()+12;F.NextRoute=os.clock()+2;C.Halt();return false end;R={To=at,List=list,N=1,Made=os.clock(),Seen=os.clock(),Since=os.clock()};F.Route=R
+        end
+        R.Seen=os.clock();for i=math.min(R.N+3,#R.List),R.N,-1 do if(R.List[i]-me).Magnitude<7 then if i>=#R.List then F.Route=nil;return false end;R.N=i+1;R.Since=os.clock();break end end
+        if os.clock()-R.Since>7 then F.Route=nil;F.Iced=os.clock()+15;C.Move.PlanFor=nil;return false end;C.Go(R.List[math.min(R.N+1,#R.List)],2,why);return false
+    end
+
+    -- The way to Igris: a giant armored face in the wall beside the stair. Whoever stands still before it, or says "honor me", is pulled into his hall.
+    -- The game tells us when he starts looking at us, and that spot is remembered as an offset from the tower.
+    local function listen(ev)C.Connect(ev.OnClientEvent,function(what,a,b)
+        if what=="Gaze"then F.Gaze=os.clock()+(tonumber(b)or 5)+3;local _,_,root=C.Me();local tower=F.Tower();if root and tower then local d=root.Position-tower:GetPivot().Position;S.IgrisSpot={d.X,d.Y,d.Z};C.Save()end
+        elseif what=="GazeStop"then F.Gaze=a==true and os.clock()+6 or nil elseif what=="Beam"and a==P then F.Gaze=os.clock()+8
+        elseif what=="Notice"and type(a)=="string"then F.Refused,F.RefusedAt=a,os.clock();C.Status("Igris: "..a)end end)end
+    task.spawn(function()local ev;while H.Alive and not ev do ev=C.RS:FindFirstChild("IgrisHall");if ev then listen(ev)else task.wait(2)end end end)
+    F.Wrong=setmetatable({},{__mode="k"})
+    function F.FaceSpot()
+        local tower=F.Tower();if not tower then return end;local base=tower:GetPivot().Position;if S.IgrisSpot then return base+Vector3.new(table.unpack(S.IgrisSpot))end;if os.clock()<(F.FaceUntil or 0)then return F.FaceAt or nil end
+        F.FaceAt,F.FaceUntil=false,os.clock()+4;local found,rank;for _,x in ipairs(tower:GetDescendants())do if x:IsA("BasePart")or x:IsA("Model")then local n=x.Name:lower();for i,word in ipairs({"igris","crimson","knight","helm","visor","statue","giantface"})do if n:find(word,1,true)and(not rank or i<rank)and not F.Wrong[x]then found,rank,F.Guess=x:GetPivot().Position,i,x end end end end;if not found then return end
+        -- The nearest bit of stair in front of it, towards the middle of the tower.
+        local dir=(base-found)*Vector3.new(1,0,1);if dir.Magnitude<1 then return end;for d=3,18,1.5 do local at=found+dir.Unit*d;local spot,hit=C.Ground(at.X,at.Z,at.Y+4);if hit and at.Y-spot.Y<30 then F.FaceAt=spot;return spot end end;F.Wrong[F.Guess]=true
+    end
+    local function fail(why,wait)F.Refused,F.RefusedAt=why,os.clock();F.Bad.bossIgris=os.clock()+(wait or 180);F.StoodAt=nil;F.LookAt=nil;F.High=nil;F.Route=nil;C.Halt();C.Status("Igris: "..why);return true end
+    function F.Honor()
+        local _,_,root=C.Me();local me=root.Position;if os.clock()<(F.Gaze or 0)then C.Halt();F.StoodAt=nil;F.HighAt=os.clock();C.Doing("Standing before Igris's face");return true end
+        if not F.High or os.clock()-(F.HonorAt or 0)>10 or me.Y>F.High+8 then F.High,F.HighAt=me.Y,os.clock()end;F.HonorAt=os.clock();if os.clock()-F.HighAt>240 then return fail("the stairs stay shut")end
+        local spot=F.FaceSpot();if not spot then
+            -- Not known yet: climb and stop now and then, since he only looks at someone standing still.
+            if os.clock()<(F.LookUntil or 0)then C.Halt();C.Doing("Looking for Igris's face");return true end;local base=F.Tower();if not base then C.Halt();C.Doing("Waiting for the tower to load");return true end
+            local top=F.Spawn("Glacius");top=top and top.At or base:GetPivot().Position+Vector3.new(4,300,-3);if me.Y>top.Y-15 then return fail("couldn't find his face. Stand by it once and the hub remembers the spot")end
+            if not F.LookAt or(F.LookAt-me).Magnitude>12 then F.LookAt=me;F.LookUntil=os.clock()+1.8;return true end;F.Climb(top,6,"Climbing to Igris's face");return true
+        end
+        if math.abs(me.Y-spot.Y)>12 or C.Flat(me,spot)>3.5 then F.StoodAt,F.Asked=nil,nil;if not F.Climb(spot,3,"Climbing to Igris's face")and C.Stuck(spot,40)then return fail("couldn't reach his face")end;return true end
+        if S.HealFirst and C.On("RunHeal")and B.HP()<90 and os.clock()-(F.FaceHeal or-99)>90 then F.FaceHeal=os.clock();B.TopUp=true;return true end
+        C.Halt();C.Doing("Standing before Igris's face");F.StoodAt=F.StoodAt or os.clock();local stood=os.clock()-F.StoodAt;if stood>6 and(F.Refused==nil or os.clock()-F.RefusedAt>stood)and not F.Asked then F.Asked=true;C.Job("Honor",function()local ch=game:GetService("TextChatService"):FindFirstChild("TextChannels");ch=ch and ch:FindFirstChild("RBXGeneral");if ch then ch:SendAsync("honor me")end end)end
+        if stood>14 then F.Asked=nil;if F.Refused and os.clock()-F.RefusedAt<stood+2 then return fail(F.Refused,600)end;if not S.IgrisSpot and F.Guess then F.Wrong[F.Guess]=true;F.FaceUntil=0;F.StoodAt=nil;return true end;return fail("nothing happened at his face")end;return true
+    end
+    -- A picked boss that lives in the dungeon or in his own hall.
+    function F.Deep()for id in pairs(S.Bosses)do local s=F.Spawn(id);if s and C.Zone(s.At)~="World"and C.Zone(s.At)~="Azure"then return true end end;return false end
     -- Heads for a spot inside the dungeon, whichever level it's on. True once there.
     function F.Inside(at,reach,why)
-        local _,_,root=C.Me();if low(at)~=low(root.Position)then F.Halls(false,low(at));return false end;local via=F.Rooms(root,at);if via~=at then C.Go(via,5,why);if C.Stuck(via,25)then F.Room=nil;C.Move.PlanFor=nil;C.Move.BestAt=os.clock()end;return false end;return C.Go(at,reach,why)
+        local _,_,root=C.Me();if C.Floor()==2 then return F.Climb(at,reach,why)end;if low(at)~=low(root.Position)then F.Halls(false,low(at));return false end;local via=F.Rooms(root,at);if via~=at then C.Go(via,5,why);if C.Stuck(via,25)then F.Room=nil;C.Move.PlanFor=nil;C.Move.BestAt=os.clock()end;return false end;return C.Go(at,reach,why)
     end
     -- The World Gate past a floor's last boss opens the next floor. Only with Go Up on, and only once that boss is beaten.
     function F.Unseal()
@@ -745,9 +801,9 @@ local function installFarm(C)
         if B.Rest()then return end;local inside=C.Zone(root.Position)=="Halls"
         if C.On("AttackNear")and(not B.Target or not B.Alive(B.Target))then for _,m in ipairs(B.Mobs:GetChildren())do if B.Alive(m)and(B.Skip[m]or 0)<os.clock()then local d=C.Flat(B.Root(m).Position,root.Position);if d<12 or d<30 and m:GetAttribute("ChasingPlayer")==P.Name then B.Fight(m,"Fighting back:");return end end end end
         if B.Target and B.Alive(B.Target)and C.Flat(B.Root(B.Target).Position,root.Position)<25 then local m=B.Target;if not F.Keep or F.Keep~=m then F.Keep=m;F.KeepAt=os.clock()end;local d=B.Info(B.Type(m));if os.clock()-F.KeepAt<(d and d.boss and 900 or 45)then B.Fight(m);return end;B.Skip[m]=os.clock()+60;B.Target=nil end
-        if H.Jobs.Unseal or F.Unseal()then return end;if F.Only()then if not F.Boss()then C.Halt();local near=not any(S.Bosses);for id in pairs(S.Bosses)do near=near or F.Spawn(id)~=nil end;C.Doing(near and"Waiting for a boss"or"The bosses you picked are on another floor")end;return end
+        if H.Jobs.Unseal or F.Unseal()then return end;if F.Only()then if not F.Boss()then C.Halt();local near=not any(S.Bosses);for id in pairs(S.Bosses)do near=near or F.Spawn(id)~=nil end;C.Doing(near and((F.Bad.bossIgris or 0)>os.clock()and S.Bosses.Igris and F.Refused and"Igris: "..F.Refused or"Waiting for a boss")or"The bosses you picked are on another floor")end;return end
         if C.On("QuestChests")and F.Chest()then return end;if C.Gear.Errand()then return end;if C.Travel.Unlock()then return end
-        if inside and not C.On("RootHalls")and F.Halls(false)then return end;if C.Zone(root.Position)=="Cave"and not C.On("AutoBoss")then F.LeaveCave();return end
+        if(inside and not C.On("RootHalls")or C.Zone(root.Position)=="Igris")and not(S.AutoBoss and F.Deep())and F.Halls(false)then return end;if C.Zone(root.Position)=="Cave"and not C.On("AutoBoss")then F.LeaveCave();return end
         if S.AutoBoss and F.Boss()then return end
         -- Nothing but Lazy lives in his arena, so go back out for anything else.
         if C.Zone(root.Position)=="Azure"and(C.On("AutoQuest")or C.On("AutoFarm")or C.On("FarmMaterial")or C.On("AutoBoss"))and not(C.On("AutoQuest")and folder("Active")and folder("Active"):FindFirstChild("MinibossLazy"))then C.Go(Vector3.new(2227,17,838),20,"Leaving the arena");return end
