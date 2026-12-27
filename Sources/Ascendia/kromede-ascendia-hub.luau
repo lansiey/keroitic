@@ -91,7 +91,7 @@ local function installGame(C)
     end
     M.Clear=clear
     -- Sidestepping in a fight: the walk itself stays out of it, and it ends by itself when nobody asks again.
-    function M.Step(dir,fast)local s=M.Strafe;if not s or os.clock()>s.Until then s={};M.Strafe=s end;s.Dir,s.Until=dir,os.clock()+0.3;if fast then M.Ran=true;sprint(true)elseif M.Ran then M.Ran=false;sprint(false)end end
+    function M.Step(dir,fast,look)local s=M.Strafe;if not s or os.clock()>s.Until then s={};M.Strafe=s end;s.Dir,s.Until,s.Look=dir,os.clock()+0.3,look;if fast then M.Ran=true;sprint(true)elseif M.Ran then M.Ran=false;sprint(false)end end
     -- Spots where we ran into something are remembered for two minutes, and routes through them are thrown away.
     M.Bad={};local function blocked(a,b)
         for i=#M.Bad,1,-1 do local x=M.Bad[i];if os.clock()>x.Until then table.remove(M.Bad,i)else local d=(b-a)*Vector3.new(1,0,1);local t=d.Magnitude>0.1 and math.clamp(((x.At-a)*Vector3.new(1,0,1)):Dot(d)/d:Dot(d),0,1)or 0;if C.Flat(a+d*t,x.At)<x.Size and math.abs(a.Y-x.At.Y)<12 then return true end end end;return false
@@ -197,6 +197,10 @@ local function installGame(C)
     C.Connect(game:GetService("RunService").PreAnimation,function(dt)
         local c,human=C.Me();if not c then return end;if not M.Push then M.Glide=nil end
         if M.Push then local _,_,root=C.Me();local v=root:FindFirstChild("WingVelocity",true)or root:FindFirstChild("MountFlight",true);if v and v.Enabled then M.Glide=(M.Glide or v.VectorVelocity):Lerp(M.Push,1-math.exp(-(dt or 0.016)*3.5));v.VectorVelocity=M.Glide;local a=root:FindFirstChildWhichIsA("AlignOrientation",true);local f=M.Glide*Vector3.new(1,0,1);if a and f.Magnitude>6 then a.CFrame=CFrame.lookAt(Vector3.zero,f)end end;return end
+        local look=M.Strafe and os.clock()<M.Strafe.Until and M.Strafe.Look;if look and look.Parent then
+            local _,_,root=C.Me();local to=(look.Position-root.Position)*Vector3.new(1,0,1);if human.AutoRotate then human.AutoRotate=false;M.Turned=human end
+            if to.Magnitude>0.5 and root.CFrame.LookVector:Dot(to.Unit)<0.995 then root.CFrame=root.CFrame:Lerp(CFrame.lookAt(root.Position,root.Position+to),1-math.exp(-(dt or 0.016)*14))end
+        elseif M.Turned then if M.Turned.Parent then M.Turned.AutoRotate=P:GetAttribute("KiLocked")~=true end;M.Turned=nil end
         if M.Dash and os.clock()<M.Dash.Until then human:Move(M.Dash.Dir,false)elseif M.Strafe and os.clock()<M.Strafe.Until then local s=M.Strafe;s.Now=s.Now and s.Now:Dot(s.Dir)>-0.7 and s.Now:Lerp(s.Dir,0.18).Unit or s.Dir;human:Move(s.Now,false);M.Steered=true elseif M.Dir then human:Move(M.Dir,false);M.Steered=true elseif M.Steered then M.Steered=false;human:Move(Vector3.zero,false)end
     end)
     task.spawn(function()
@@ -227,7 +231,7 @@ local function installGame(C)
             if not ok then C.H.Errors.Walk=tostring(err);task.wait(0.3)end
         end
     end)
-    table.insert(C.H.Cleanups,function()M.Goal=nil;M.Dir=nil;if(M.Air or M.Ours)and P.Character then land(P.Character)end;sprint(false);local _,h=C.Me();if h then h:Move(Vector3.zero,false)end end)
+    table.insert(C.H.Cleanups,function()M.Goal=nil;M.Dir=nil;if M.Turned and M.Turned.Parent then M.Turned.AutoRotate=true end;if(M.Air or M.Ours)and P.Character then land(P.Character)end;sprint(false);local _,h=C.Me();if h then h:Move(Vector3.zero,false)end end)
     return G
 end
 
@@ -238,7 +242,7 @@ local function installCombat(C)
     C.Toggle(guard,"Auto Parry","AutoParry");C.Toggle(guard,"Auto Dodge","AutoDodge",nil,"Dodges what a parry can't stop");C.Toggle(guard,"Auto Defend","AutoDefend",nil,"Saves stamina for the next parry")
     C.Label(guard,"Learned","No attacks learned yet");C.Button(guard,"Forget Learned Timing","ForgetTiming",function()S.HitTimes={};C.Save();F.Say()end)
     C.Toggle(guard,"Heal Up Before a Boss","HealFirst");local fight=C.Section("Combat","Fighting","Right");C.Toggle(fight,"Use Skills","UseSkills");C.Number(fight,"Keep Stamina","KeepStamina",0,90,"%");C.Toggle(fight,"Use Forms on Bosses","UseForms",nil,"Awakenings and other timed forms")
-    C.Toggle(fight,"Use a Bow for Everything","UseBow",function(v)if v then C.Set("UseStaff",false)end end,"Keeps your best bow on and buys arrows");C.Toggle(fight,"Use a Staff for Everything","UseStaff",function(v)if v then C.Set("UseBow",false)end end,"Keeps your best staff on. No arrows needed");C.Toggle(fight,"Kite","Kite",nil,"Keeps moving away while shooting. Bow and staff only");C.Number(fight,"Keep Distance","KiteGap",15,100," studs");C.Number(fight,"Shoot From","BowRange",30,190," studs");C.Toggle(fight,"Allow Bows and Staffs","AllowRanged");C.Toggle(fight,"Buy Arrows When Low","BuyArrows");C.Number(fight,"Buy Arrows Below","ArrowsBelow",10,500);C.Toggle(fight,"Auto Learn Skills","AutoLearn",nil,"Spends skill points and Marks")
+    C.Toggle(fight,"Circle While Fighting","Circle",nil,"Sidesteps around the enemy and backs off after a hard hit. Swords only");C.Toggle(fight,"Use a Bow for Everything","UseBow",function(v)if v then C.Set("UseStaff",false)end end,"Keeps your best bow on and buys arrows");C.Toggle(fight,"Use a Staff for Everything","UseStaff",function(v)if v then C.Set("UseBow",false)end end,"Keeps your best staff on. No arrows needed");C.Toggle(fight,"Kite","Kite",nil,"Keeps moving away while shooting. Bow and staff only");C.Number(fight,"Keep Distance","KiteGap",15,100," studs");C.Number(fight,"Shoot From","BowRange",30,190," studs");C.Toggle(fight,"Allow Bows and Staffs","AllowRanged");C.Toggle(fight,"Buy Arrows When Low","BuyArrows");C.Number(fight,"Buy Arrows Below","ArrowsBelow",10,500);C.Toggle(fight,"Auto Learn Skills","AutoLearn",nil,"Spends skill points and Marks")
     local alive=C.Section("Combat","Staying Alive");C.Toggle(alive,"Run Away and Heal","RunHeal");C.Number(alive,"Run at Health","RunAt",5,90,"%");C.Number(alive,"Rest Until Health","RestUntil",20,100,"%");C.Toggle(alive,"Auto Respawn","AutoRespawn");C.Toggle(alive,"Use Revive Crystal","UseRevive")
 
     local mobs=workspace:WaitForChild("Alive"):WaitForChild("Mobs");F.Missed={};F.Shield=setmetatable({},{__mode="k"});F.Given=setmetatable({},{__mode="k"});F.Away={};F.Mobs=mobs;local infos={}
@@ -328,6 +332,23 @@ local function installCombat(C)
         end
         K.Dir,K.Next=best,now+C.Jitter(0.28,0.14);if not best then return false end;if side~=0 then K.Side=side>0 and 1 or-1 end;C.Move.Step(best,K.Fast);return true,K.Fast
     end
+    -- Close combat the way the player's own recording does it: never standing still, about 0.4 s to one side, then mostly the other,
+    -- swinging all along. After losing a good part of our health at once it runs clear for a moment, shorter than a mob needs to start healing.
+    local function room(me,to,home,limit)local spot,ground=C.Ground(to.X,to.Z,me.Y+8);local out=C.Flat(spot,home);return ground and spot.Y>me.Y-10 and(out<=limit or out<C.Flat(me,home)-1)and C.Move.Clear(me,spot)and not F.Danger(spot)end
+    function F.Circle(m,his,gap,reach,info)
+        local c,h,root=C.Me();local me,now=root.Position,os.clock();local home,limit=F.Leash(m,info);local away=(me-his.Position)*Vector3.new(1,0,1);away=away.Magnitude>0.1 and away.Unit or-root.CFrame.LookVector
+        local K=F.Ring;if not K or K.Mob~=m or now-K.Seen>4 then K={Mob=m,Side=math.random(2)==1 and 1 or-1,Until=0,HP=h.Health,At=now,Next=0};F.Ring=K end;K.Seen=now;if h.Health>K.HP or now-K.At>2.5 then K.HP,K.At=h.Health,now end
+        local max=c:GetAttribute("MaxStamina")or 100;if not K.Back and now>=K.Next and K.HP-h.Health>h.MaxHealth*0.15 and(c:GetAttribute("Stamina")or max)/max>0.25 and not F.Winning()then K.Back=now+2.4;F.Backs=(F.Backs or 0)+1 end
+        if K.Back then
+            if now<K.Back and gap<22 then for _,deg in ipairs({0,30,-30,60,-60,90,-90})do local dir=CFrame.Angles(0,math.rad(deg),0)*away;if room(me,me+dir*14,home,limit)then C.Halt();C.Move.Step(dir,true);return true end end end;K.Back=nil;K.Next,K.HP,K.At=now+6,h.Health,now
+        end
+        if gap>reach+1.5 or math.abs(his.Position.Y-me.Y)>12 then return false end;if C.On("AutoDodge")and F.Danger(me)then C.Move.Strafe=nil;return false end;local across=Vector3.new(-away.Z,0,away.X)
+        if now>=K.Until then
+            local press=0;for _,x in ipairs(mobs:GetChildren())do if x~=m and x:GetAttribute("ChasingPlayer")==P.Name and F.Alive(x)then local to=(F.Root(x).Position-me)*Vector3.new(1,0,1);if to.Magnitude<20 and to.Magnitude>0.1 then press+=to.Unit:Dot(across)end end end
+            K.Side=math.abs(press)>0.7 and(press>0 and-1 or 1)or math.random()<0.79 and-K.Side or K.Side;K.Until=now+0.2+math.random()^1.6*0.6;K.Open=room(me,me+across*K.Side*6,home,limit);if not K.Open then K.Side=-K.Side;K.Open=room(me,me+across*K.Side*6,home,limit)end
+        end
+        local pull=math.clamp((gap-reach*0.8)/2.5,-1,1);local dir=(K.Open and across*K.Side or Vector3.zero)-away*pull;if dir.Magnitude>0.2 then C.Move.Step(dir.Unit,false,his)end;return false
+    end
     -- One step of a fight: get in range, face it, swing and use skills.
     function F.Fight(m,why)
         local c,_,root=C.Me();local his=F.Root(m);if not c or not his then return end;if F.Target~=m then F.EngageAt=os.clock()+C.Jitter(0.15,0.45);F.Duel={At=os.clock(),From=F.Given[m]and F.Given[m].Damage or 0,Lost=0}end;F.Target=m;F.TargetAt=os.clock();count(m);if os.clock()<(F.EngageAt or 0)then C.Doing("Sizing up");return end
@@ -341,10 +362,11 @@ local function installCombat(C)
             if now-W.At>14 then F.Watch=nil;if info and info.boss then F.Blind=now+4 else F.Skip[m]=now+60;F.Target=nil;return end end
             if now<(F.Blind or 0)then reach=math.min(reach,math.max(gap*0.6,8))elseif gap<=reach+6 and c:GetAttribute("Mounted")~=true then kite,run=F.Kite(m,his,gap,reach,info)end;if run then W.At=now end
         end
+        local circle=S.Circle and not far and c:GetAttribute("Mounted")~=true;if circle and F.Circle(m,his,gap,reach,info)then C.Doing("Backing off for a moment");return end
         local wait=C.On("AutoDodge")and(F.Danger(root.Position)or gap>reach and F.Danger(his.Position));if kite then F.Close=m;C.Halt()elseif wait then C.Halt();if gap>reach+2 then return end elseif gap>reach+(F.Close==m and 1.5 or 0)or not far and math.abs(his.Position.Y-root.Position.Y)>12 and gap>4 then F.Close=nil;if gap>90 then C.Go(his.Position,reach,nil)else C.Walk(his.Position,math.max(reach-0.5,3),nil)end;if C.Stuck(his.Position,12)then F.Skip[m]=os.clock()+90;F.Target=nil;local id=F.Type(m);F.Missed[id]=(F.Missed[id]or 0)+1;if F.Missed[id]>=2 then F.Missed[id]=0;F.Away[id]=os.clock()+600 end end;if gap>reach+6 then return end else F.Close=m;C.Halt()end
         if c:GetAttribute("Mounted")==true then if not C.Move.InAir()then C.Travel.Dismount()end;return end
         if c:GetAttribute("WeaponEquipped")~=true then if os.clock()>=(F.NextEquip or 0)then F.NextEquip=os.clock()+C.Jitter(1.2,0.8);C.Call(weapon.Equip,false)end;return end
-        if run then return end;if not kite then F.Face(his.Position)end;cast(m,gap);if gap<=reach+2 then F.LastSwing=os.clock();C.Call(weapon.Use)end
+        if run then return end;if not kite and not(circle and C.Move.Strafe and C.Move.Strafe.Look and os.clock()<C.Move.Strafe.Until)then F.Face(his.Position)end;cast(m,gap);if gap<=reach+2 then F.LastSwing=os.clock();C.Call(weapon.Use)end
     end
     -- Air lasts about half a minute under water. We swim up at the game's own pace, then stay on top until it's back.
     C.Connect(game:GetService("RunService").PreAnimation,function()if not F.Rising then return end;local c,_,root=C.Me();if c and c:GetAttribute("InWater")==true then local v=root.AssemblyLinearVelocity;root.AssemblyLinearVelocity=Vector3.new(v.X,c:GetAttribute("Underwater")==true and 12 or math.max(v.Y,0.5),v.Z)end end)
@@ -1289,7 +1311,7 @@ function startHub()
     -- Fills in whatever the saved settings don't have yet.
     function C.Def(t)for k,v in pairs(t)do if type(S[k])~=type(v)then S[k]=C.Copy(v)end end end
     C.Def({Version=1,Universe=UNIVERSE,Session=C.NewSession(),Webhook="",HitTimes={},OwnDps={},KeepMarks=0,TriedCodes={},BeaconSpots={},
-        AutoParry=false,AutoDodge=false,AutoDefend=false,HealFirst=true,UseSkills=false,KeepStamina=35,UseForms=false,UseBow=false,UseStaff=false,Kite=false,KiteGap=35,BowRange=120,ArrowsBelow=50,AllowRanged=false,BuyArrows=false,AutoLearn=false,RunHeal=false,RunAt=40,RestUntil=70,AutoRespawn=false,UseRevive=false,
+        AutoParry=false,AutoDodge=false,AutoDefend=false,HealFirst=true,UseSkills=false,KeepStamina=35,UseForms=false,Circle=false,UseBow=false,UseStaff=false,Kite=false,KiteGap=35,BowRange=120,ArrowsBelow=50,AllowRanged=false,BuyArrows=false,AutoLearn=false,RunHeal=false,RunAt=40,RestUntil=70,AutoRespawn=false,UseRevive=false,
         Beacon="",UnlockBeacons=false,UseBeacons=true,FloorPick="",GoUp=false,Place="Quest board",SkipTalks=false,UseMount=false,DashRun=true,FlyHigh=true,ClimbOver=true,
         AutoEquip=false,AutoUpgrade=false,UpgradeTo=5,AutoCraft=false,WorkTowards=false,CraftItem="None",AutoSell=false,AutoDismantle=false,SellRarities={Common=true,Uncommon=true},SellAt=5,AutoCodes=false,AutoShrine=false,
         PlayForMe=false,FirstWeapon="Rapier",Preset="Level up fast",AutoFarm=false,Mobs={},LevelsAbove=2,LeaveOthers=false,AttackNear=false,FarmMaterial=false,Material="None",AutoBoss=false,Bosses={},BossAbove=3,RootHalls=false,HallsFrom=31,AutoQuest=false,QuestChests=false,ChestTiers={F=true,C=true,B=true,A=true,S=true},ChestRange=400,QuestOrder="Best XP",QuestBoard="Best for my level",QuestTiers={F=true,C=true,B=true,A=true,S=true},PickQuests={},QuestsAtOnce=3,QuestLevels=2,MostKills=40,FarthestMobs=6000,OnlyMobs={},NeverMobs={},QuestRefill=false,FarmBetween=false,BossQuests=false,DropQuests=false})
