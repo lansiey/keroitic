@@ -1376,7 +1376,31 @@ local function installOvernight(C)
     end
     function F.Rejoin()C.Save();C.AutoExecute:Arm();if #players:GetPlayers()<=1 then tp:Teleport(game.PlaceId,P)else tp:TeleportToPlaceInstance(game.PlaceId,game.JobId,P)end end
     C.Button(sv,"Rejoin","Rejoin",F.Rejoin);C.Button(sv,"Server Hop","ServerHop",function()F.Hop(false,S.HopMax)end);C.Button(sv,"Hop to Smallest Server","SmallHop",function()F.Hop(true,S.HopMax)end);C.Button(sv,"Copy Join Script","CopyJoin",function()setclipboard(('game:GetService("TeleportService"):TeleportToPlaceInstance(%d,"%s",game:GetService("Players").LocalPlayer)'):format(game.PlaceId,game.JobId));C.Status("Join script copied")end)
-    local st=C.Section("Session","Hub","Right");C.Toggle(st,"Hide My Name","HideUser",function(on)C.Window:SetUserInfoState(not on)end);if S.HideUser then C.Window:SetUserInfoState(false)end;C.Label(st,"SessionInfo","This session")
+    -- On this screen my own name reads as the line below: over my head, in the game's menus, in chat and on the player list.
+    local ALIAS="I am Kromede";local core=game:GetService("CoreGui");local named,fresh={},{}
+    local function alias(text)
+        for _,n in ipairs({P.DisplayName,P.Name})do local from=1;while true do local a,b=text:lower():find(n:lower(),from,true);if not a then break end;if(text:sub(a-1,a-1)..text:sub(b+1,b+1)):find("[%w_]")then from=b+1 else text=text:sub(1,a-1)..ALIAS..text:sub(b+1);from=a+#ALIAS end end end;return text
+    end
+    -- The tag over my head is the name in white and then the lineage, letter by letter in its own colors.
+    local function tag(text)
+        local colors={};for c in text:gmatch('color="(#%x+)"')do table.insert(colors,c)end;if #colors==0 then return ALIAS end;local word="Kromede";local out="I am ";for i=1,#word do out..=('<font color="%s">%s</font>'):format(colors[math.ceil(i*#colors/#word)],word:sub(i,i))end;return out
+    end
+    local function rename(o)
+        if not(o:IsA("TextLabel")or o:IsA("TextButton"))then return end;local e,text=named[o],o.Text;if text==""or e and text==e.Shown then return end;local new=alias(text);if new==text then return end;if o.Name=="Name"and o.Parent and o.Parent.Name=="NameRow"then new=tag(text)end
+        if not e then e={};named[o]=e;e.Link=o:GetPropertyChangedSignal("Text"):Connect(function()if H.Alive and S.HideUser then setthreadidentity(8);pcall(rename,o)end end)end;e.Real,e.Shown=text,new;o.Text=new
+    end
+    local function realName()for o,e in pairs(named)do e.Link:Disconnect();pcall(function()if o.Text==e.Shown then o.Text=e.Real end end)end;table.clear(named)end
+    local function showName()
+        if not S.HideUser or F.Naming then return end;F.Naming=true;C.Window:SetUserInfoState(false);for _,o in ipairs(C.GuiParent():GetDescendants())do if o:IsA("TextLabel")and o.Text=="Hidden"then o.Text=ALIAS end end
+        task.spawn(function()setthreadidentity(8);local turn=0
+            while H.Alive and S.HideUser do
+                if turn%50==0 then local seen=0; for o,e in pairs(named)do if not o:IsDescendantOf(game)then e.Link:Disconnect();named[o]=nil end end;local places=P.PlayerGui:GetChildren();table.insert(places,core);table.insert(places,P.Character);for _,place in ipairs(places)do for _,o in ipairs(place:GetDescendants())do seen+=1;if seen%1500==0 then task.wait()end;if not(H.Alive and S.HideUser)then break end;pcall(rename,o)end end end
+                local list=fresh;fresh={};for _,o in ipairs(list)do pcall(rename,o)end;turn+=1;task.wait(0.2)
+            end;F.Naming=false;if H.Alive then realName();C.Window:SetUserInfoState(true)end
+        end)
+    end
+    for _,place in ipairs({P.PlayerGui,core})do C.Connect(place.DescendantAdded,function(o)if S.HideUser and(o:IsA("TextLabel")or o:IsA("TextButton"))then table.insert(fresh,o)end end)end;table.insert(H.Cleanups,realName)
+    local st=C.Section("Session","Hub","Right");C.Toggle(st,"Hide My Name","HideUser",showName,"Shows \"I am Kromede\" instead, on your screen only");if S.HideUser then showName()end;C.Label(st,"SessionInfo","This session")
     C.Button(st,"Reset Session","ResetSession",function()S.Session=C.NewSession();C.Save()end);C.Button(st,"Copy State","CopyState",function()local _,_,root=C.Me();local report={Game="Ascendia",Place=game.PlaceVersion,Activity=C.Activity,Status=H.Status,Errors=H.Errors,Level=C.Level(),Zone=root and C.Zone(root.Position),Session=S.Session,Attacks=C.Combat.Seen,Specials=C.Combat.Specials,Parries=C.Combat.Parries,Dodges=C.Combat.Dodges,Casts=C.Combat.Casts,Hops=C.Travel.Hops};local raw=C.HTTP:JSONEncode(report);if type(setclipboard)=="function"then setclipboard(raw)end;C.Status("State copied")end);C.Button(st,"Unload Hub","Unload",function()H.Destroy()end)
     C.Def({ConfigPick="None",ConfigName=""});local cf=C.Section("Session","Configs");local folder=C.Folder.."/configs";local function files()local out={"None"};if C.FS and type(listfiles)=="function"and isfolder(folder)then for _,f in ipairs(listfiles(folder))do local n=f:match("([^/\\]+)%.json$");if n then table.insert(out,n)end end end;return out end
     C.Input(cf,"Config Name","ConfigName","My config");local list=C.Drop(cf,"Config","ConfigPick",files());local function relist()list:ClearOptions();list:InsertOptions(files());list:UpdateSelection(S.ConfigPick)end
@@ -1399,7 +1423,7 @@ local function installOvernight(C)
     C.Connect(close.Activated,function()C.Set("Dashboard",false);F.Screen()end)
     local function finish(text)C.Alert("Goal finished","Done",text);C.Status(text);if S.LeaveDone then C.Save();task.delay(4,function()if S.LeaveDone then P:Kick("Kromede: "..text)end end)end end
     function F.Tick()
-        local now=os.clock();if now<(F.Next or 0)then return end;F.Next=now+1
+        local now=os.clock();if now<(F.Next or 0)then return end;F.Next=now+1;showName()
         if S.AutoRejoin and F.Lost and not F.Banned and F.Attempts<S.RejoinTries and now>=math.max(F.Lost+S.RejoinDelay,F.NextRejoin)then F.Attempts+=1;F.NextRejoin=now+20;C.Job("Auto rejoin",function()C.AutoExecute:Arm();tp:Teleport(game.PlaceId,P)end)end
         local slot=tonumber(P:GetAttribute("ActiveSlot"));if slot and slot>0 and not C.Menu()then S.Slot=slot elseif(S.AutoRejoin or S.AutoExecute)and P:GetAttribute("ChoosingSlot")==true and now>=(F.NextSlot or 0)then F.NextSlot=now+15;C.Job("Character",function()C.Call(C.Mod("Controllers.WorldReady").Begin);local r=C.Ask("Slots",{Action="Pick",Index=S.Slot});if r.ok~=false then task.wait(0.5);C.Ask("Slots",{Action="Play"})end end)end
         if not C.D("Progression")then return end;local s=S.Session;if S.Dashboard then paint()end;C.Say("SessionInfo",("%d kills · %d quests · +%d XP\n+%d Marks · %d upgrades · %d sold"):format(s.Kills,s.Quests,s.XP,s.Marks,s.Upgrades,s.Sold))
