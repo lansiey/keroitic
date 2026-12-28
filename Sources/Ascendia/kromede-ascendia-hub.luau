@@ -143,6 +143,11 @@ local function installGame(C)
     -- Where to push from here: over whatever is ahead, then down onto the spot. Second answer is true when it's time to touch down.
     function M.Steer(from,at,reach,speed)
         skip();local flat=(at-from)*Vector3.new(1,0,1);local gap=flat.Magnitude;local under=workspace:Raycast(from,Vector3.new(0,-600,0),params);local high=under and under.Distance or 600
+        -- Below the spot, like under a bridge: out to open sky first, then straight up.
+        if at.Y-from.Y>10 and gap<45 then
+            local rise=at.Y-from.Y+16;local function shut(p)return workspace:Raycast(p,Vector3.new(0,rise,0),params)~=nil end;if not shut(from)and not workspace:Spherecast(from,2.5,Vector3.new(0,math.min(rise,20),0),params)then return Vector3.new(0,speed*0.8,0),false end
+            for d=8,48,8 do for a=0,330,30 do local v=CFrame.Angles(0,math.rad(a),0).LookVector;if not shut(from+v*d)and not workspace:Spherecast(from,2.5,v*d,params)then return v*speed*0.5,false end end end
+        end
         if gap<=math.max(reach*0.7,5)then return Vector3.new(0,-math.clamp(high,10,40),0),high<7 end
         -- Cruise above the highest thing on the way, treetops included, and only drift down slowly between them.
         local dir=flat.Unit;local crest=under and under.Position.Y or from.Y-30;for _,d in ipairs({12,28,46,66})do if d<gap+8 then local hit=workspace:Raycast(from+dir*d+Vector3.new(0,70,0),Vector3.new(0,-400,0),params);if hit then crest=math.max(crest,hit.Position.Y)end end end
@@ -318,7 +323,7 @@ local function installCombat(C)
     C.Toggle(fight,"Circle While Fighting","Circle",nil,"Sidesteps around the enemy and backs off after a hard hit. Swords only");C.Toggle(fight,"Use a Bow for Everything","UseBow",function(v)if v then C.Set("UseStaff",false)end end,"Keeps your best bow on and buys arrows");C.Toggle(fight,"Use a Staff for Everything","UseStaff",function(v)if v then C.Set("UseBow",false)end end,"Keeps your best staff on. No arrows needed");C.Toggle(fight,"Kite","Kite",nil,"Keeps moving away while shooting. Bow and staff only");C.Number(fight,"Keep Distance","KiteGap",15,100," studs");C.Number(fight,"Shoot From","BowRange",30,190," studs");C.Toggle(fight,"Allow Bows and Staffs","AllowRanged");C.Toggle(fight,"Buy Arrows When Low","BuyArrows");C.Number(fight,"Buy Arrows Below","ArrowsBelow",10,500);C.Toggle(fight,"Auto Learn Skills","AutoLearn",nil,"Spends skill points and Marks")
     local alive=C.Section("Combat","Staying Alive");C.Toggle(alive,"Run Away and Heal","RunHeal");C.Number(alive,"Run at Health","RunAt",5,90,"%");C.Number(alive,"Rest Until Health","RestUntil",20,100,"%");C.Toggle(alive,"Auto Respawn","AutoRespawn");C.Toggle(alive,"Use Revive Crystal","UseRevive")
 
-    local mobs=workspace:WaitForChild("Alive"):WaitForChild("Mobs");F.Missed={};F.Shield=setmetatable({},{__mode="k"});F.Given=setmetatable({},{__mode="k"});F.Away={};F.Mobs=mobs;local infos={}
+    local mobs=workspace:WaitForChild("Alive"):WaitForChild("Mobs");F.Missed={};F.Fell={};F.Shield=setmetatable({},{__mode="k"});F.Given=setmetatable({},{__mode="k"});F.Away={};F.Mobs=mobs;local infos={}
     function F.Info(id)if infos[id]==nil then local ok,d=pcall(C.Mod("Data.Mobs").GetByName,id);infos[id]=ok and type(d)=="table"and d or false end;return infos[id]or nil end
     function F.Root(m)return m:FindFirstChild("HumanoidRootPart")end
     function F.Alive(m)local h=m.Parent and m:FindFirstChildOfClass("Humanoid");return h~=nil and h.Health>0 and F.Root(m)~=nil end
@@ -370,7 +375,7 @@ local function installCombat(C)
     function F.Face(at)local c,_,root=C.Me();if not c or c:GetAttribute("Mounted")==true then return end;local dir=(at-root.Position)*Vector3.new(1,0,1);if dir.Magnitude>0.5 and root.CFrame.LookVector:Dot(dir.Unit)<0.97 then root.CFrame=CFrame.lookAt(root.Position,root.Position+dir)end end
     local function count(m)
         if F.Counted[m]then return end;local h=m:FindFirstChildOfClass("Humanoid");F.Counted[m]=true;
-        C.Once(h.Died,function()local g,id=F.Given[m],C.V("Equipment","WeaponId");local d=F.Info(F.Type(m));F.LastGiven=g or F.LastGiven;if g and id and g.Last-g.Since>5 and d and(d.level or 1)<=C.Level()+5 then local real=g.Damage/(g.Last-g.Since);S.OwnDps[id]=S.OwnDps[id]and S.OwnDps[id]*0.6+real*0.4 or real;C.Save()end;if os.clock()-(F.LastSwing or 0)<6 then S.Session.Kills+=1;local info=F.Info(F.Type(m));if info and info.boss then C.Alert("Boss","Boss defeated",info.displayName or F.Type(m))end end end)
+        C.Once(h.Died,function()local g,id=F.Given[m],C.V("Equipment","WeaponId");local d=F.Info(F.Type(m));F.LastGiven=g or F.LastGiven;if g and id and g.Last-g.Since>5 and d and(d.level or 1)<=C.Level()+5 then local real=g.Damage/(g.Last-g.Since);S.OwnDps[id]=S.OwnDps[id]and S.OwnDps[id]*0.6+real*0.4 or real;C.Save()end;if os.clock()-(F.LastSwing or 0)<6 then S.Session.Kills+=1;local info=F.Info(F.Type(m));if info and info.boss then F.Fell[F.Type(m)]=nil;C.Alert("Boss","Boss defeated",info.displayName or F.Type(m))end end end)
     end
     -- Nothing solid between a spot and the mob.
     local sight=RaycastParams.new();sight.FilterType=Enum.RaycastFilterType.Exclude
@@ -439,7 +444,7 @@ local function installCombat(C)
     -- One step of a fight: get in range, face it, swing and use skills.
     function F.Fight(m,why)
         local c,_,root=C.Me();local his=F.Root(m);if not c or not his then return end;if F.Target~=m then F.EngageAt=os.clock()+C.Jitter(0.15,0.45);F.Duel={At=os.clock(),From=F.Given[m]and F.Given[m].Damage or 0,Lost=0}end;F.Target=m;F.TargetAt=os.clock();count(m);if os.clock()<(F.EngageAt or 0)then C.Doing("Sizing up");return end
-        local reach=F.Reach(m);local gap=C.Flat(his.Position,root.Position);local info=F.Info(F.Type(m));local g=F.Given[m];C.Doing((why or"Fighting").." "..(info and(info.displayName or info.name)or F.Type(m))..(g and(" · %d of %d damage"):format(g.Damage,g.Need)or""))
+        local reach=F.Reach(m);local gap=C.Flat(his.Position,root.Position);local info=F.Info(F.Type(m));local g=F.Given[m];if info and info.boss then F.Foe={F.Type(m),os.clock()}end;C.Doing((why or"Fighting").." "..(info and(info.displayName or info.name)or F.Type(m))..(g and(" · %d of %d damage"):format(g.Damage,g.Need)or""))
         -- Behind his shield a boss throws every hit back at us and drags in whoever stands close: get clear and wait.
         if(F.Shield[m]or 0)>os.clock()then local off=(root.Position-his.Position)*Vector3.new(1,0,1);local away=off.Magnitude>0.5 and off.Unit or-root.CFrame.LookVector;F.Close=nil;C.Doing("Waiting out the shield");if gap<30 then local at=his.Position+away*36;C.Move.Dash={Dir=away,Until=os.clock()+0.1};C.Walk(C.Ground(at.X,at.Z),3)else C.Halt();F.Face(his.Position)end;return end
         -- A bow needs a clear line: walk closer until there is one. Arrows that never hurt it mean it can't be hit from here.
@@ -554,7 +559,7 @@ local function installCombat(C)
     table.insert(H.Cleanups,function()pcall(function()local l=F.Listen;if type(l)=="function"then l()elseif type(l)=="table"or typeof(l)=="RBXScriptConnection"then(l.Disconnect or l.disconnect)(l)end end)end)
     function F.Say()local n,seen,good=0,0,0;for _,t in pairs(S.HitTimes)do n+=1;seen+=t.Seen;good+=t.Good end;C.Say("Learned",n==0 and"No attacks learned yet"or("%d attacks learned · %d%% stopped\nParried %d · dodged %d"):format(n,seen>0 and good/seen*100 or 0,F.Parries,F.Dodges))end
     local function onDeath(human)C.Once(human.Died,function()
-        S.Session.Deaths+=1;F.Target=nil;F.Resting=false;C.Alert("Death","You died",C.Activity or"");task.wait(2.5);local stones=0;for _,o in ipairs(C.D("Inventory","Consumables")and C.D("Inventory","Consumables"):GetChildren()or{})do if o.Name:find("Resurrect")and o:IsA("ValueBase")then stones+=tonumber(o.Value)or 0 end end
+        S.Session.Deaths+=1;local foe=F.Foe;if foe and os.clock()-foe[2]<30 then F.Fell[foe[1]]=(F.Fell[foe[1]]or 0)+1 end;F.Target=nil;F.Resting=false;C.Alert("Death","You died",C.Activity or"");task.wait(2.5);local stones=0;for _,o in ipairs(C.D("Inventory","Consumables")and C.D("Inventory","Consumables"):GetChildren()or{})do if o.Name:find("Resurrect")and o:IsA("ValueBase")then stones+=tonumber(o.Value)or 0 end end
         if C.On("UseRevive")and stones>0 then C.Ask("Revive",{Use=true})elseif C.On("AutoRespawn")then C.Ask("Revive",{Use=false})end end)end
     C.Connect(P.CharacterAdded,function(c)onDeath(c:WaitForChild("Humanoid"))end);local _,me=C.Me();if me then onDeath(me)end
     function F.Tick()if os.clock()<(F.Next or 0)then return end;F.Next=os.clock()+2;unform();F.Say();if F.Changed then F.Changed=false;C.Save()end;if F.Target and(os.clock()-F.TargetAt>2 or not F.Alive(F.Target))then F.Target=nil end end
@@ -861,7 +866,7 @@ local function installFarm(C)
     local function distance(id)local _,_,root=C.Me();local near=1e9;for _,m in ipairs(B.Mobs:GetChildren())do if B.Type(m)==id and B.Alive(m)then near=math.min(near,C.Trip(root.Position,B.Root(m).Position))end end;if near==1e9 then for _,a in ipairs(areas(id))do near=math.min(near,C.Trip(root.Position,Vector3.new(a[1],0,a[2])))end end;return near end
     -- Bosses pay little for the time they take, so without being asked for one only those that fall quickly are worth it.
     local function easy(id)local d=B.Info(id);return S.Bosses[id]==true or d~=nil and(d.level or 1)<=C.Level()and(d.health or 0)/B.Dps()<=40 end
-    local function worth(id)local d=B.Info(id);return not(d and d.boss)or S.BossQuests and F.Beatable(id)or easy(id)end
+    local function worth(id)local d=B.Info(id);return not(d and d.boss)or(S.BossQuests or S.PlayForMe)and F.Beatable(id)or easy(id)end
     -- Boards too far off to be loaded are remembered from an earlier visit, or taken to be at the beacon of the same name.
     local function boardAt(board,model)
         S.BoardSpots=S.BoardSpots or{};if model then local at=model:GetPivot().Position;S.BoardSpots[board]={at.X,at.Y,at.Z};return at end;local at=S.BoardSpots[board];at=at and Vector3.new(table.unpack(at))or C.Travel.At((board:gsub("_Board$","")));if not at then return end
@@ -879,7 +884,7 @@ local function installFarm(C)
     end
     function F.Fits(id,d)
         local o=d.Objective;local info=B.Info(o.Mob);if o.Kind~="Defeat"or not info then return false end;if any(C.Here("PickQuests"))then return S.PickQuests[d.Name]==true end;local lv=C.Level()
-        if info.boss then if d.Miniboss and not S.BossQuests and not S.PlayForMe or not worth(o.Mob)then return false end elseif math.max(d.LevelRequirement or 1,info.level or 1)>lv+S.QuestLevels then return false end
+        if info.boss then if d.Miniboss and not S.BossQuests and not S.PlayForMe or not worth(o.Mob)or not F.Reachable(o.Mob)then return false end elseif math.max(d.LevelRequirement or 1,info.level or 1)>lv+S.QuestLevels then return false end
         return S.QuestTiers[d.Tier]==true and(o.Count or 1)<=S.MostKills and(not any(C.Here("OnlyMobs"))or S.OnlyMobs[o.Mob]==true)and not S.NeverMobs[o.Mob]and distance(o.Mob)<=S.FarthestMobs
     end
     -- The mobs around my level that live in this part of the floor, and the lowest level still worth doing. Past the strongest ones here, those are what counts.
@@ -896,11 +901,13 @@ local function installFarm(C)
             for _,id in ipairs(list)do local d=Q.Definitions[id];local t=tonumber(C.V("Quests","Taken",id));if d and not(folder("Active")and folder("Active"):FindFirstChild(id))and t~=window and t~=-hour and(F.Bad[id]or 0)<os.clock()and F.Fits(id,d)then
                 local r=Q.RewardFor(id,nil,lv);local info=B.Info(d.Objective.Mob);local n=d.Objective.Count or 1;local gap=distance(d.Objective.Mob);local time=n*((info.health or 10)/dps*1.4+4)+gap/22+10;local xp=(r.Experience or 0)+n*(info.experience or 0)
                 local v=S.QuestOrder=="Most Marks"and(r.Marks[1]+r.Marks[2])/time or S.QuestOrder=="Best chest"and table.find(tiers,d.Tier)*1e4-time or S.QuestOrder=="Fastest"and-time or S.QuestOrder=="Closest"and-gap or xp/time
-                local l=(picky or S.Bosses[d.Objective.Mob]or info.boss and S.BossQuests)and 1e9 or math.max(d.LevelRequirement or 1,info.level or 1);if l<1e9 then level=math.max(level,l)end
-                table.insert(out,{Id=id,Board=board,At=at,Value=v,Mob=d.Objective.Mob,Count=n,XP=r.Experience or 0,Level=l})end end
+                local last=info.boss and not(picky or S.Bosses[d.Objective.Mob]or S.BossQuests);local l=(picky or info.boss)and 1e9 or math.max(d.LevelRequirement or 1,info.level or 1);if l<1e9 then level=math.max(level,l)end
+                table.insert(out,{Id=id,Board=board,At=at,Value=v,Mob=d.Objective.Mob,Count=n,XP=r.Experience or 0,Level=l,Last=last})end end
         end end
         -- Quests far under my level are left alone. With nothing better on offer the mobs of my level are farmed instead, or without that the highest of the low ones are taken.
         if level<bar then bar=(S.PlayForMe or S.FarmBetween)and any(near)and bar or level-3 end;for i=#out,1,-1 do if out[i].Level<bar then table.remove(out,i)end end
+        -- Miniboss quests come next, before farming without a quest.
+        local main=false;for _,q in ipairs(out)do main=main or not q.Last end;if main then for i=#out,1,-1 do if out[i].Last then table.remove(out,i)end end end
         table.sort(out,function(a,b)return a.Value>b.Value end);return out
     end
     local function takeFrom()
@@ -932,9 +939,10 @@ local function installFarm(C)
         if S.DropQuests and os.clock()>=(F.NextDrop or 0)then F.NextDrop=os.clock()+20;for _,q in ipairs(active)do local info=B.Info(q.Def.Objective.Mob);if info and(info.level or 1)>C.Level()+math.max(S.QuestLevels,S.LevelsAbove)+3 and not(q.Def.Miniboss and F.Beatable(q.Def.Objective.Mob))then F.Bad[q.Id]=os.clock()+900;C.Job("Drop quest",function()C.Ask("Quests",{Action="Abandon",Id=q.Id})end);return true end end end
         if swap(active)then return true end
         -- Everything held is finished before going back to a board, unless refilling is switched on. Picked quests come before ones that weren't.
-        local mine=any(C.Here("PickQuests"));for _,q in ipairs(active)do mine=mine and not S.PickQuests[q.Def.Name]end;if (#active==0 or S.QuestRefill or mine)and collect()then return true end
+        local mine=any(C.Here("PickQuests"));for _,q in ipairs(active)do mine=mine and not S.PickQuests[q.Def.Name]end;local idle=S.PlayForMe and #active>0;for _,q in ipairs(active)do local id=q.Def.Objective.Mob;local s=(B.Info(id)or{}).boss and F.Spawn(id);idle=idle and s and((F.Bad["boss"..id]or 0)>os.clock()or not s.Up and s.Back>30+distance(id)/22)end
+        if (#active==0 or S.QuestRefill or mine or idle)and collect()then return true end;if idle then return false end
         -- A boss far away waits until the ordinary quests are done.
-        if #active>0 then local kinds,raid={},nil;for _,q in ipairs(active)do local id=q.Def.Objective.Mob;local info=B.Info(id);if info and info.boss then local s=F.Spawn(id);if s and s.Up and F.Reachable(id)then local _,_,root=C.Me();if C.Flat(s.At,root.Position)<500 then F.Raid(id);return true end;raid=raid or id end else kinds[id]=true end end
+        if #active>0 then local kinds,raid={},nil;for _,q in ipairs(active)do local id=q.Def.Objective.Mob;local info=B.Info(id);if info and info.boss then local s=F.Spawn(id);if s and s.Up and(F.Bad["boss"..id]or 0)<os.clock()and F.Reachable(id)then local _,_,root=C.Me();if C.Flat(s.At,root.Position)<500 then F.Raid(id);return true end;raid=raid or id end else kinds[id]=true end end
             if any(kinds)and F.Hunt(kinds,"Quest:",{AnyLevel=true})then return true end;if raid then local s=F.Spawn(raid);if s and not s.Up and s.Back>60 and C.Gear.Errand()then return true end;F.Raid(raid);return true end end
         return false
     end
@@ -949,7 +957,7 @@ local function installFarm(C)
 
     -- Bosses
     function F.Spawn(id)local best;local mine=id=="Vespera"and P:GetAttribute("InVespera");for _,s in ipairs(spawns and spawns:GetChildren()or{})do if s:GetAttribute("MobType")==id and(not mine or s.Name=="VesperaCave"..tostring(mine))then local up=s:GetAttribute("Alive")==true;local back=(tonumber(s:GetAttribute("RespawnAt"))or 0)-C.Now();if not best or up then best={Up=up,Back=back,At=s:GetAttribute("Position"),Never=s:GetAttribute("NoRespawn")==true}end end end;return best end
-    function F.Beatable(id)local d=B.Info(id);return d~=nil and S.Bosses[id]==true or d~=nil and(d.level or 1)<=C.Level()+S.BossAbove and(d.health or 0)/B.Dps()<900 end
+    function F.Beatable(id)local d=B.Info(id);return d~=nil and S.Bosses[id]==true or d~=nil and(B.Fell[id]or 0)<3 and(d.level or 1)<=C.Level()+S.BossAbove and(d.health or 0)/B.Dps()<900 end
     function F.Reachable(id)local s=F.Spawn(id);if not s then return false end;local _,_,root=C.Me();local z,mine=C.Zone(s.At),C.Zone(root.Position);if z=="Cave"then return mine==z or C.Level()>=30 end;if z=="Igris"or mine=="Igris"then return z==mine or z=="Igris"and S.Bosses[id]==true end;return z==mine or z=="Azure"or z=="World"and mine~="Igris"and(mine~="Halls"or not C.On("RootHalls")or S.Bosses[id]==true)or z~="Igris"and(C.On("RootHalls")and C.Level()>=S.HallsFrom or S.Bosses[id]==true and(C.Floor()~=1 or C.V("Defeated","Moonfang")==true))end
     -- Auto Boss switched on by hand means bosses and nothing else, and staying where the boss comes back.
     function F.Only()return S.AutoBoss==true and not S.PlayForMe end
@@ -960,10 +968,17 @@ local function installFarm(C)
     end
     -- The same request the game's own Leave Cave button sends; it only works out of combat.
     function F.LeaveCave()C.Halt();C.Doing("Leaving Vespera's cave");local ev=C.RS:FindFirstChild("VesperaEntry");if ev and os.clock()>=(F.NextLeave or 0)and C.Now()>=(tonumber(P:GetAttribute("CombatUntil"))or 0)then F.NextLeave=os.clock()+8;ev:FireServer("Leave")end;return true end
+    -- Where to wait for a boss that comes back on something narrow and high up, like a bridge: a spot on it a little way off. Nothing for open ground.
+    F.Perches={};function F.Perch(id,at)
+        local p=F.Perches[id];if p~=nil then return p or nil end;local _,_,root=C.Me();if C.Flat(root.Position,at)>250 then return end;local mid,hit=C.Ground(at.X,at.Z,at.Y+12);if not hit or math.abs(mid.Y-3-at.Y)>8 then return end
+        local function top(x,z)local g,on=C.Ground(x,z,at.Y+12);return on and math.abs(g.Y-mid.Y)<4 and g or nil end;local function ring(d,a)local v=CFrame.Angles(0,math.rad(a),0).LookVector*d;return at.X+v.X,at.Z+v.Z end
+        local low=0;for a=0,330,30 do local x,z=ring(22,a);local g=C.Ground(x,z,at.Y+12);if g.Y<mid.Y-12 then low+=1 end end;if low<4 then F.Perches[id]=false;return end
+        for _,d in ipairs({26,22,18,14})do local best,near;for a=0,350,10 do local x,z=ring(d,a);local g=top(x,z);if g and top(x+3,z)and top(x-3,z)and top(x,z+3)and top(x,z-3)then local far=C.Flat(g,root.Position);if not near or far<near then best,near=g,far end end end;if best then F.Perches[id]=best;return best end end;F.Perches[id]=mid;return mid
+    end
     function F.Raid(id)
         local s=F.Spawn(id);local _,_,root=C.Me();B.Home=s.At;if S.HealFirst and C.On("RunHeal")and B.HP()<90 and C.Flat(s.At,root.Position)<140 and C.Flat(s.At,root.Position)>45 and F.Healed~=id and os.clock()-(B.LastSwing or 0)>20 then F.Healed=id;B.TopUp=true;return true elseif C.Flat(s.At,root.Position)>200 then F.Healed=nil end;if C.Gate(root.Position,s.At)then C.Go(s.At,25,"Going to "..id);return true end;local to,mine=C.Zone(s.At),C.Zone(root.Position)
         if to~=mine then if mine=="Cave"then return F.LeaveCave()elseif to=="Igris"then return mine=="Halls"and F.Honor()or mine~="Halls"and F.Halls(true)elseif mine=="Halls"then return F.Halls(false)elseif to=="Cave"then return F.Grave()end;return F.Halls(to=="Halls")end
-        for _,m in ipairs(B.Mobs:GetChildren())do if B.Type(m)==id and B.Alive(m)and(B.Skip[m]or 0)<os.clock()then B.Fight(m,"Boss:");return true end end;local go=mine=="Halls"and F.Inside or C.Go;if go(s.At,s.Up and 25 or 45,"Going to "..id)then C.Doing(("Waiting for %s · %ds"):format(id,math.max(0,s.Back)))elseif C.Stuck(s.At,60)then F.Bad["boss"..id]=os.clock()+(F.Only()and 5 or 300);C.Move.PlanFor=nil end;return true
+        for _,m in ipairs(B.Mobs:GetChildren())do if B.Type(m)==id and B.Alive(m)and(B.Skip[m]or 0)<os.clock()then B.Fight(m,"Boss:");return true end end;local perch=mine=="World"and F.Perch(id,s.At)or nil;local go=mine=="Halls"and F.Inside or C.Go;if go(perch or s.At,perch and 5 or s.Up and 25 or 45,"Going to "..id)then C.Doing(("Waiting for %s · %ds"):format(id,math.max(0,s.Back)))elseif C.Stuck(perch or s.At,60)then F.Bad["boss"..id]=os.clock()+(F.Only()and 5 or 300);C.Move.PlanFor=nil end;return true
     end
     -- The boss of a picked quest we hold.
     local function asked(id)if C.On("AutoQuest")then for _,q in ipairs(F.Active())do if q.Def.Objective.Mob==id and S.PickQuests[q.Def.Name]then return true end end end;return false end
@@ -1087,7 +1102,7 @@ local function installFarm(C)
         local rows={};if C.On("AutoQuest")then
             for _,q in ipairs(F.Active())do local id=q.Def.Objective.Mob;local s=(B.Info(id)or{}).boss and F.Spawn(id);local note=s and(s.Up and" · boss is up"or s.Back>0 and" · boss back in "..clock(s.Back)or" · boss is down")or""
                 if not S.AutoBoss and not worth(id)then note=" · needs Auto Boss"end;table.insert(rows,("%s %d/%d%s"):format((q.Def.Name:gsub("^Miniboss: ","")),q.Done,q.Def.Objective.Count or 1,note))end
-            if #rows==0 then table.insert(rows,"No quests held")end;local now=C.Now();table.insert(rows,"New quests in "..clock(Q.SecondsLeft(now))..((any(C.Here("PickQuests"))or S.BossQuests)and" · boss quests in "..clock(Q.MinibossSecondsLeft(now))or""))
+            if #rows==0 then table.insert(rows,F.Offer and"New quests to pick up"or"No quest left to do until the boards change")end;local now=C.Now();table.insert(rows,"New quests in "..clock(Q.SecondsLeft(now))..((any(C.Here("PickQuests"))or S.BossQuests)and" · boss quests in "..clock(Q.MinibossSecondsLeft(now))or""))
         end
         local id=S.AutoBoss and F.Raiding;local s=id and F.Spawn(id);if s and not asked(id)then table.insert(rows,"Next boss: "..id..(s.Up and" · up"or" · back in "..clock(s.Back)))end
         if C.On("AutoUpgrade")then table.insert(rows,"Upgrade: "..C.Gear.News())end;local bag=C.Gear.Bag;if bag and(C.On("AutoSell")or C.On("AutoDismantle"))and bag.Sell+bag.Crystals>0 then table.insert(rows,"Bag: "..bag.Sell.." to sell"..(bag.Crystals>0 and" · "..bag.Crystals.." for crystals"or""))end;local f=B.Form and C.Mod("Data.Skills").Get(B.Form);if f then table.insert(rows,f.Name.." is on")end;return#rows>0 and"\n"..table.concat(rows,"\n")or""
