@@ -632,10 +632,10 @@ local function installTravel(C)
         if C.Go(at,a.Beacon and 17 or a.Name=="Blacksmith"and 12 or 9,"Going to "..a.Name)then C.Doing("Arrived at "..a.Name);F.Active=nil elseif C.Stuck(at,45)then C.Doing("Couldn't reach "..a.Name);F.Active=nil end
     end
     function F.Floor(id)assert(id~=here,"You're already on this floor");assert(id=="Floor1"or C.V("Travel","Worlds",id)==true or B.Worlds[id].Event,"That floor isn't unlocked yet");C.AutoExecute:Arm();local r=C.Ask("Beacons",{Action="Floor",Id=id});if not r.ok then F.NextUp=os.clock()+120;error(tostring(r.message or"The beacon said no"),0)end end
-    -- Beacons still to be touched on this floor, nearest first.
-    function F.Unlock()
-        if not S.UnlockBeacons or os.clock()<(F.NextUnlock or 0)then return false end;local _,_,root=C.Me();local best,near,spot
-        for _,id in ipairs(ids)do local b=B.List[id];if b.World==here and not b.Gate and not b.Stop and not F.Attuned(id)and not(F.Bad or{})[id]then local at=F.At(id);local d=at and C.Flat(at,root.Position);if d and(not near or d<near)then best,near,spot=id,d,at end end end;if not best then F.NextUnlock=os.clock()+10;return false end
+    -- Beacons still to be touched on this floor, nearest first. With a place given, only those close to it, and only once we are there too: some can't be reached.
+    function F.Unlock(by)
+        if C.H.Jobs.Attune then C.Halt();return true end;if not by and(not S.UnlockBeacons or os.clock()<(F.NextUnlock or 0))then return false end;local _,_,root=C.Me();local best,near,spot
+        for _,id in ipairs(ids)do local b=B.List[id];if b.World==here and not b.Gate and not b.Stop and not F.Attuned(id)and not(F.Bad or{})[id]then local at=F.At(id);local d=at and(not by or C.Flat(at,by)<400 and C.Zone(at)==C.Zone(root.Position))and C.Flat(at,root.Position);if d and(not by or d<400)and(not near or d<near)then best,near,spot=id,d,at end end end;if not best then if not by then F.NextUnlock=os.clock()+10 end;return false end
         if C.Go(spot,17,"Unlocking "..B.List[best].Name)then F.NextUnlock=os.clock()+4;C.Job("Attune",function()local r=C.Ask("Beacons",{Action="Attune",Id=best});if r.ok then C.Alert("Goal finished","Beacon unlocked",B.List[best].Name)else F.Bad=F.Bad or{};F.Bad[best]=true;C.Status(tostring(r.message or"Beacon refused"))end end)
         elseif C.Stuck(spot,60)then F.Bad=F.Bad or{};F.Bad[best]=true end;return true
     end
@@ -808,7 +808,7 @@ local function installFarm(C)
     local quest=C.Section("Farm","Quests","Right");local tiers={"F","C","B","A","S"};C.Toggle(quest,"Auto Quest","AutoQuest")
     local names,order={},{};for id,d in pairs(Q.Definitions)do if d.Objective.Kind=="Defeat"and Q.OnThisFloor(id)then names[id]=d.Name;table.insert(order,id)end end;table.sort(order,function(a,b)local x,y=Q.Definitions[a].LevelRequirement or 1,Q.Definitions[b].LevelRequirement or 1;if x~=y then return x<y end;return a<b end);for i,id in ipairs(order)do order[i]=names[id]end
     C.Multi(quest,"Only These Quests","PickQuests",order,false,function()F.NextOffer=0;F.Offer=nil end);C.Toggle(quest,"Auto Claim Chests","QuestChests");C.Multi(quest,"Chests","ChestTiers",tiers,false);C.Number(quest,"Go Back for a Chest","ChestRange",50,3000," studs");C.Drop(quest,"Take First","QuestOrder",{"Best XP","Most Marks","Best chest","Fastest","Closest"})
-    local boards={"Best for my level"};for _,b in ipairs(Q.BoardOrder)do if(Q.Boards[b].Floor or 1)==C.Floor()then table.insert(boards,b)end end;C.Drop(quest,"Quest Board","QuestBoard",boards);C.Multi(quest,"Quest Tiers","QuestTiers",tiers,false);C.Number(quest,"Quests at Once","QuestsAtOnce",1,3);C.Number(quest,"Quest Levels Above Me","QuestLevels",0,30);C.Number(quest,"Most Kills","MostKills",1,100);C.Number(quest,"Farthest Mobs","FarthestMobs",300,9000," studs")
+    local boards={"Best for my level"};for _,b in ipairs(Q.BoardOrder)do if(Q.Boards[b].Floor or 1)==C.Floor()then table.insert(boards,b)end end;C.Drop(quest,"Quest Board","QuestBoard",boards);C.Multi(quest,"Quest Tiers","QuestTiers",tiers,false);C.Number(quest,"Quests at Once","QuestsAtOnce",1,3);C.Number(quest,"Quest Levels Above Me","QuestLevels",0,30);C.Number(quest,"Quest Levels Below Me","QuestBelow",0,100);C.Number(quest,"Most Kills","MostKills",1,100);C.Number(quest,"Farthest Mobs","FarthestMobs",300,9000," studs")
     C.Multi(quest,"Only Quests For","OnlyMobs",mobNames,false);C.Multi(quest,"Never Quests For","NeverMobs",mobNames,false);C.Toggle(quest,"Refill as Soon as One Is Done","QuestRefill");C.Toggle(quest,"Farm Mobs Between Quests","FarmBetween");C.Toggle(quest,"Take Boss Quests","BossQuests");C.Toggle(quest,"Drop Quests I Can't Do","DropQuests")
 
     local function any(t)return next(t)~=nil end
@@ -882,16 +882,26 @@ local function installFarm(C)
         if info.boss then if d.Miniboss and not S.BossQuests and not S.PlayForMe or not worth(o.Mob)then return false end elseif math.max(d.LevelRequirement or 1,info.level or 1)>lv+S.QuestLevels then return false end
         return S.QuestTiers[d.Tier]==true and(o.Count or 1)<=S.MostKills and(not any(C.Here("OnlyMobs"))or S.OnlyMobs[o.Mob]==true)and not S.NeverMobs[o.Mob]and distance(o.Mob)<=S.FarthestMobs
     end
+    -- The mobs around my level that live in this part of the floor, and the lowest level still worth doing. Past the strongest ones here, those are what counts.
+    function F.Near()
+        local lv=C.Level();local _,_,root=C.Me();local zone=C.Zone(root.Position);local all,top={},0
+        for _,id in ipairs(mobNames)do local l=B.Info(id).level or 1;if l<=lv+S.LevelsAbove and(B.Away[id]or 0)<os.clock()then for _,a in ipairs(areas(id))do if C.Zone(Vector3.new(a[1],0,a[2]))==zone then all[id]=l;top=math.max(top,l);break end end end end
+        local bar=math.min(lv-S.QuestBelow,top);for id,l in pairs(all)do if l<bar then all[id]=nil end end;return all,bar
+    end
     -- Every quest on offer that passes the filters, best first.
     function F.Offers()
-        local out,now,picky={},C.Now(),any(C.Here("PickQuests"));local window,hour=Q.Window(now),Q.MinibossHour(now);local models=Q.BoardModels();local _,_,root=C.Me();local zone=C.Zone(root.Position);local lv,dps=C.Level(),B.Dps()
+        local out,now,picky={},C.Now(),any(C.Here("PickQuests"));local window,hour=Q.Window(now),Q.MinibossHour(now);local models=Q.BoardModels();local _,_,root=C.Me();local zone=C.Zone(root.Position);local lv,dps=C.Level(),B.Dps();local near,bar=F.Near();local level=0
         for _,board in ipairs(Q.BoardOrder)do local at=(Q.Boards[board].Floor or 1)==C.Floor()and(picky or S.QuestBoard=="Best for my level"or S.QuestBoard==board)and boardAt(board,models[board]);if at and C.Zone(at)==zone then
             local list=table.clone(Q.Offers(window,board));if picky or S.BossQuests or S.PlayForMe then for _,id in ipairs(Q.MinibossOffers(hour,board))do table.insert(list,id)end end
             for _,id in ipairs(list)do local d=Q.Definitions[id];local t=tonumber(C.V("Quests","Taken",id));if d and not(folder("Active")and folder("Active"):FindFirstChild(id))and t~=window and t~=-hour and(F.Bad[id]or 0)<os.clock()and F.Fits(id,d)then
                 local r=Q.RewardFor(id,nil,lv);local info=B.Info(d.Objective.Mob);local n=d.Objective.Count or 1;local gap=distance(d.Objective.Mob);local time=n*((info.health or 10)/dps*1.4+4)+gap/22+10;local xp=(r.Experience or 0)+n*(info.experience or 0)
                 local v=S.QuestOrder=="Most Marks"and(r.Marks[1]+r.Marks[2])/time or S.QuestOrder=="Best chest"and table.find(tiers,d.Tier)*1e4-time or S.QuestOrder=="Fastest"and-time or S.QuestOrder=="Closest"and-gap or xp/time
-                table.insert(out,{Id=id,Board=board,At=at,Value=v,Mob=d.Objective.Mob,Count=n,XP=r.Experience or 0})end end
-        end end;table.sort(out,function(a,b)return a.Value>b.Value end);return out
+                local l=(picky or S.Bosses[d.Objective.Mob]or info.boss and S.BossQuests)and 1e9 or math.max(d.LevelRequirement or 1,info.level or 1);if l<1e9 then level=math.max(level,l)end
+                table.insert(out,{Id=id,Board=board,At=at,Value=v,Mob=d.Objective.Mob,Count=n,XP=r.Experience or 0,Level=l})end end
+        end end
+        -- Quests far under my level are left alone. With nothing better on offer the mobs of my level are farmed instead, or without that the highest of the low ones are taken.
+        if level<bar then bar=(S.PlayForMe or S.FarmBetween)and any(near)and bar or level-3 end;for i=#out,1,-1 do if out[i].Level<bar then table.remove(out,i)end end
+        table.sort(out,function(a,b)return a.Value>b.Value end);return out
     end
     local function takeFrom()
         if os.clock()<(F.NextOffer or 0)then return F.Offer end;F.NextOffer=os.clock()+3;F.Offer=nil;local room=F.Room();if room<=0 then return end;local list=F.Offers();if #list>0 and S.QuestOrder=="Best XP"and not any(C.Here("PickQuests"))then list=F.Choose(list,room)or list end;F.Offer=list[1]and{Board=list[1].Board,At=list[1].At,List=list}or nil;return F.Offer
@@ -903,6 +913,8 @@ local function installFarm(C)
     -- Goes to the board with the best quests on offer and takes them.
     local function collect()
         local o=takeFrom();if not o then return false end
+        -- A closed beacon beside the board is opened first, so later trips can use it.
+        if S.PlayForMe and C.Travel.Unlock(o.At)then return true end
         if C.Go(o.At,18,"Going to the quest board")then C.Halt();C.Job("Quests",function()F.Offer=nil;F.NextOffer=0
             for _,q in ipairs(o.List)do if q.Board==o.Board then if F.Room()<=0 then break end;local r=C.Ask("Quests",{Action="Take",Id=q.Id,Pinned=true});F.LastTake=r;if not r.ok then F.Bad[q.Id]=os.clock()+300;H.Errors.Quest=tostring(r.message)end;task.wait(C.Jitter(0.4,0.8))end end end)
         elseif C.Stuck(o.At,45)then F.NextOffer=os.clock()+120;F.Offer=nil end;return true
@@ -1065,7 +1077,7 @@ local function installFarm(C)
         if C.On("RootHalls")and not inside and C.Floor()<=2 and C.Level()>=S.HallsFrom and F.Halls(true)then return end
         local need=C.Gear.Hunt()or C.On("FarmMaterial")and S.Material~="None"and S.Material;if need and drops[need]then local kinds={};for _,id in ipairs(drops[need])do if local_[id]and(not B.Info(id).boss or F.Reachable(id)and F.Spawn(id).Up)then kinds[id]=true end end;if any(kinds)and F.Hunt(kinds,"For "..need..":")then return end end
         if C.On("AutoQuest")and(F.Story()or F.Quest())then return end;if after and C.Gear.Errand()then return end;if C.On("AutoBoss")and not S.AutoBoss and F.Boss()then return end
-        if C.On("AutoFarm")and(not C.On("AutoQuest")or S.FarmBetween or S.PlayForMe)or C.On("RootHalls")and inside then if F.Hunt(any(C.Here("Mobs"))and not(inside and C.On("RootHalls"))and C.Here("Mobs")or nil,"Fighting")then return end;local best;for _,id in ipairs(mobNames)do local d=B.Info(id);if(d.level or 1)<=C.Level()+S.LevelsAbove and(B.Away[id]or 0)<os.clock()and #areas(id)>0 and(not best or d.level>B.Info(best).level)then best=id end end;if best and F.Search(best)then return end end
+        if C.On("AutoFarm")and(not C.On("AutoQuest")or S.FarmBetween or S.PlayForMe)or C.On("RootHalls")and inside then local mine=any(C.Here("Mobs"))and not(inside and C.On("RootHalls"))and C.Here("Mobs")or nil;if not mine and C.On("AutoQuest")and not inside then local near=F.Near();if any(near)and F.Hunt(near,"Fighting")then return end end;if F.Hunt(mine,"Fighting")then return end;local best;for _,id in ipairs(mobNames)do local d=B.Info(id);if(d.level or 1)<=C.Level()+S.LevelsAbove and(B.Away[id]or 0)<os.clock()and #areas(id)>0 and(not best or d.level>B.Info(best).level)then best=id end end;if best and F.Search(best)then return end end
         C.Halt();C.Doing(C.On("AutoQuest")and(any(C.Here("PickQuests"))and"Waiting for your quests to be on a board"or"Waiting for new quests")or C.On("AutoBoss")and"Waiting for a boss"or"Idle")
     end
     task.spawn(function()while H.Alive do task.wait(0.08);setthreadidentity(8);if H.Ready then local ok,err=xpcall(F.Step,debug.traceback);if not ok and H.Alive then C.Error("Farm",err);task.wait(1)end end end end)
@@ -1507,7 +1519,7 @@ function startHub()
         AutoParry=false,AutoDodge=false,AutoDefend=false,HealFirst=true,UseSkills=false,KeepStamina=35,UseForms=false,Circle=false,UseBow=false,UseStaff=false,Kite=false,KiteGap=35,BowRange=120,ArrowsBelow=50,AllowRanged=false,BuyArrows=false,AutoLearn=false,RunHeal=false,RunAt=40,RestUntil=70,AutoRespawn=false,UseRevive=false,
         Beacon="",UnlockBeacons=false,UseBeacons=true,FloorPick="",GoUp=false,Place="Quest board",SkipTalks=false,UseMount=false,DashRun=true,FlyHigh=true,JumpClimb=true,
         AutoEquip=false,AutoUpgrade=false,UpgradeTo=5,AutoCraft=false,WorkTowards=false,CraftItem="None",AutoSell=false,AutoDismantle=false,SellRarities={Common=true,Uncommon=true},SellAt=5,AutoCodes=false,AutoShrine=false,
-        PlayForMe=false,FirstWeapon="Rapier",Preset="Level up fast",AutoFarm=false,Mobs={},LevelsAbove=2,LeaveOthers=false,AttackNear=false,FarmMaterial=false,Material="None",AutoBoss=false,Bosses={},BossAbove=3,RootHalls=false,HallsFrom=31,AutoQuest=false,QuestChests=false,ChestTiers={F=true,C=true,B=true,A=true,S=true},ChestRange=400,QuestOrder="Best XP",QuestBoard="Best for my level",QuestTiers={F=true,C=true,B=true,A=true,S=true},PickQuests={},QuestsAtOnce=3,QuestLevels=2,MostKills=40,FarthestMobs=6000,OnlyMobs={},NeverMobs={},QuestRefill=false,FarmBetween=false,BossQuests=false,DropQuests=false})
+        QuestBelow=8,PlayForMe=false,FirstWeapon="Rapier",Preset="Level up fast",AutoFarm=false,Mobs={},LevelsAbove=2,LeaveOthers=false,AttackNear=false,FarmMaterial=false,Material="None",AutoBoss=false,Bosses={},BossAbove=3,RootHalls=false,HallsFrom=31,AutoQuest=false,QuestChests=false,ChestTiers={F=true,C=true,B=true,A=true,S=true},ChestRange=400,QuestOrder="Best XP",QuestBoard="Best for my level",QuestTiers={F=true,C=true,B=true,A=true,S=true},PickQuests={},QuestsAtOnce=3,QuestLevels=2,MostKills=40,FarthestMobs=6000,OnlyMobs={},NeverMobs={},QuestRefill=false,FarmBetween=false,BossQuests=false,DropQuests=false})
     for k,v in pairs(C.NewSession())do if type(S.Session[k])~=type(v)then S.Session[k]=v end end
     -- What "Play the Game for Me" switches on by itself.
     local auto={};for _,k in ipairs({"AutoFarm","AutoQuest","QuestChests","FarmBetween","AutoBoss","AttackNear","UseSkills","AutoLearn","AutoParry","AutoDodge","RunHeal","AutoRespawn","AutoEquip","AutoCraft","AutoCodes","SkipTalks","GoUp","UnlockBeacons","BuyArrows"})do auto[k]=true end
