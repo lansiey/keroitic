@@ -905,10 +905,13 @@ local function installFarm(C)
                 table.insert(out,{Id=id,Board=board,At=at,Value=v,Mob=d.Objective.Mob,Count=n,XP=r.Experience or 0,Level=l,Last=last})end end
         end end
         -- Quests far under my level are left alone. With nothing better on offer the mobs of my level are farmed instead, or without that the highest of the low ones are taken.
-        if level<bar then bar=(S.PlayForMe or S.FarmBetween)and any(near)and bar or level-3 end;for i=#out,1,-1 do if out[i].Level<bar then table.remove(out,i)end end
-        -- Miniboss quests come next, before farming without a quest.
-        local main=false;for _,q in ipairs(out)do main=main or not q.Last end;if main then for i=#out,1,-1 do if out[i].Last then table.remove(out,i)end end end
-        table.sort(out,function(a,b)return a.Value>b.Value end);return out
+        if level<bar then bar=(S.PlayForMe or S.FarmBetween)and any(near)and bar or level-3 end
+        -- Playing for me, time counts instead of level: a quest is worth it when it pays more XP a second, walk included, than fighting the mobs of my level.
+        local fast=S.PlayForMe and S.QuestOrder=="Best XP"and not picky;local farm=0;if fast then for id in pairs(near)do local d=B.Info(id);farm=math.max(farm,(d.experience or 0)/((d.health or 10)/dps*1.4+4))end end
+        for i=#out,1,-1 do local q=out[i];if fast and q.Level<1e9 and q.Value<=farm or not fast and q.Level<bar then table.remove(out,i)end end
+        -- Miniboss quests come next, before farming without a quest, and only those of one boss at a time.
+        local main=false;for _,q in ipairs(out)do main=main or not q.Last end;for _,q in ipairs(F.Active())do local id=q.Def.Objective.Mob;main=main or(B.Info(id)or{}).boss and worth(id)and F.Open(id)end
+        table.sort(out,function(a,b)return a.Value>b.Value end);local one=out[1]and out[1].Mob;for i=#out,1,-1 do if out[i].Last and(main or out[i].Mob~=one)then table.remove(out,i)end end;return out
     end
     local function takeFrom()
         if os.clock()<(F.NextOffer or 0)then return F.Offer end;F.NextOffer=os.clock()+3;F.Offer=nil;local room=F.Room();if room<=0 then return end;local list=F.Offers();if #list>0 and S.QuestOrder=="Best XP"and not any(C.Here("PickQuests"))then list=F.Choose(list,room)or list end;F.Offer=list[1]and{Board=list[1].Board,At=list[1].At,List=list}or nil;return F.Offer
@@ -930,6 +933,8 @@ local function installFarm(C)
     function F.Collect()
         if H.Jobs.Quests then C.Doing("Taking quests");return true end;if not(C.On("AutoQuest")and any(C.Here("PickQuests")))then return false end;return swap(F.Active())or F.Room()>0 and collect()
     end
+    -- A boss that is up, or coming back soon enough to wait for.
+    function F.Open(id)local s=F.Spawn(id);return s~=nil and(F.Bad["boss"..id]or 0)<os.clock()and(s.Up or not s.Never and s.Back>-60)and F.Reachable(id)end
     function F.Quest()
         if H.Jobs.Quests then C.Doing("Taking quests");return true end;local active={};for _,q in ipairs(F.Active())do if worth(q.Def.Objective.Mob)then table.insert(active,q)end end
         -- Every place taken by quests we won't do: give up the ones not started, or else the least advanced, so new ones fit.
@@ -939,11 +944,14 @@ local function installFarm(C)
         if S.DropQuests and os.clock()>=(F.NextDrop or 0)then F.NextDrop=os.clock()+20;for _,q in ipairs(active)do local info=B.Info(q.Def.Objective.Mob);if info and(info.level or 1)>C.Level()+math.max(S.QuestLevels,S.LevelsAbove)+3 and not(q.Def.Miniboss and F.Beatable(q.Def.Objective.Mob))then F.Bad[q.Id]=os.clock()+900;C.Job("Drop quest",function()C.Ask("Quests",{Action="Abandon",Id=q.Id})end);return true end end end
         if swap(active)then return true end
         -- Everything held is finished before going back to a board, unless refilling is switched on. Picked quests come before ones that weren't.
-        local mine=any(C.Here("PickQuests"));for _,q in ipairs(active)do mine=mine and not S.PickQuests[q.Def.Name]end;local idle=S.PlayForMe and #active>0;for _,q in ipairs(active)do local id=q.Def.Objective.Mob;local s=(B.Info(id)or{}).boss and F.Spawn(id);idle=idle and s and((F.Bad["boss"..id]or 0)>os.clock()or not s.Up and s.Back>30+distance(id)/22)end
-        if (#active==0 or S.QuestRefill or mine or idle)and collect()then return true end;if idle then return false end
-        -- A boss far away waits until the ordinary quests are done.
-        if #active>0 then local kinds,raid={},nil;for _,q in ipairs(active)do local id=q.Def.Objective.Mob;local info=B.Info(id);if info and info.boss then local s=F.Spawn(id);if s and s.Up and(F.Bad["boss"..id]or 0)<os.clock()and F.Reachable(id)then local _,_,root=C.Me();if C.Flat(s.At,root.Position)<500 then F.Raid(id);return true end;raid=raid or id end else kinds[id]=true end end
-            if any(kinds)and F.Hunt(kinds,"Quest:",{AnyLevel=true})then return true end;if raid then local s=F.Spawn(raid);if s and not s.Up and s.Back>60 and C.Gear.Errand()then return true end;F.Raid(raid);return true end end
+        local mine=any(C.Here("PickQuests"));for _,q in ipairs(active)do mine=mine and not S.PickQuests[q.Def.Name]end
+        local kinds,held={},{};for _,q in ipairs(active)do local id=q.Def.Objective.Mob;if(B.Info(id)or{}).boss then if F.Open(id)then held[id]=math.max(held[id]or 0,q.Done)end else kinds[id]=true end end;if not held[F.Stick]then F.Stick=nil end
+        -- Ordinary quests first. Then one boss, staying with it until its quests are done, before looking at the boards or another boss again.
+        if not F.Stick then
+            if(#active==0 or S.QuestRefill or mine or S.PlayForMe and not any(kinds))and collect()then return true end;if any(kinds)and F.Hunt(kinds,"Quest:",{AnyLevel=true})then return true end
+            local top;for id,done in pairs(held)do local s=F.Spawn(id);local v=(done>0 and 1e4 or 0)-(s.Up and 0 or math.max(s.Back,0))-distance(id)/22;if not top or v>top then F.Stick,top=id,v end end
+        end
+        if F.Stick then F.Raid(F.Stick);return true end
         return false
     end
     C.Watch=function()local done=folder("Completed");if not done or F.Watching==done then return end;F.Watching=done;local function hook(o,new)if new then S.Session.Quests+=1;C.Alert("Quest","Quest done",(Q.Definitions[o.Name]or{}).Name or o.Name)end;C.Connect(o.Changed,function()S.Session.Quests+=1;C.Alert("Quest","Quest done",(Q.Definitions[o.Name]or{}).Name or o.Name)end)end;for _,o in ipairs(done:GetChildren())do hook(o)end;C.Connect(done.ChildAdded,function(o)hook(o,true)end)end
@@ -1084,13 +1092,13 @@ local function installFarm(C)
         if F.Only()and C.On("AutoQuest")then if F.Collect()then return end;local s=F.Raiding and F.Spawn(F.Raiding);if not(s and s.Up and asked(F.Raiding))and C.Gear.Errand(s~=nil and(s.Up or s.Back<45))then return end end
         if F.Only()then if not F.Boss()then C.Halt();local near=not any(S.Bosses);for id in pairs(S.Bosses)do near=near or F.Spawn(id)~=nil end;C.Doing(near and((F.Bad.bossIgris or 0)>os.clock()and S.Bosses.Igris and F.Refused and"Igris: "..F.Refused or"Waiting for a boss")or"The bosses you picked are on another floor")end;return end
         -- With Auto Quest the quests are done first, and gear gets its turn when there is none left to do or take.
-        local after=C.On("AutoQuest")and not S.PlayForMe;if C.On("QuestChests")and F.Chest()then return end;if(not after or C.Gear.LowArrows())and C.Gear.Errand()then return end;if C.Travel.Unlock()then return end
+        local after=C.On("AutoQuest")and not S.PlayForMe;if C.On("QuestChests")and F.Chest()then return end;local stay=C.On("AutoQuest")and F.Stick~=nil;if(not after and not stay or C.Gear.LowArrows())and C.Gear.Errand()then return end;if not stay and C.Travel.Unlock()then return end
         if(inside and not C.On("RootHalls")or C.Zone(root.Position)=="Igris")and not(S.AutoBoss and F.Deep())and F.Halls(false)then return end;if C.Zone(root.Position)=="Cave"and not C.On("AutoBoss")then F.LeaveCave();return end
         if S.AutoBoss and F.Boss()then return end
         -- Nothing but Lazy lives in his arena, so go back out for anything else.
         if C.Zone(root.Position)=="Azure"and(C.On("AutoQuest")or C.On("AutoFarm")or C.On("FarmMaterial")or C.On("AutoBoss"))and not(C.On("AutoQuest")and folder("Active")and folder("Active"):FindFirstChild("MinibossLazy"))then C.Go(Vector3.new(2227,17,838),20,"Leaving the arena");return end
         if C.On("RootHalls")and not inside and C.Floor()<=2 and C.Level()>=S.HallsFrom and F.Halls(true)then return end
-        local need=C.Gear.Hunt()or C.On("FarmMaterial")and S.Material~="None"and S.Material;if need and drops[need]then local kinds={};for _,id in ipairs(drops[need])do if local_[id]and(not B.Info(id).boss or F.Reachable(id)and F.Spawn(id).Up)then kinds[id]=true end end;if any(kinds)and F.Hunt(kinds,"For "..need..":")then return end end
+        local need=not stay and(C.Gear.Hunt()or C.On("FarmMaterial")and S.Material~="None"and S.Material);if need and drops[need]then local kinds={};for _,id in ipairs(drops[need])do if local_[id]and(not B.Info(id).boss or F.Reachable(id)and F.Spawn(id).Up)then kinds[id]=true end end;if any(kinds)and F.Hunt(kinds,"For "..need..":")then return end end
         if C.On("AutoQuest")and(F.Story()or F.Quest())then return end;if after and C.Gear.Errand()then return end;if C.On("AutoBoss")and not S.AutoBoss and F.Boss()then return end
         if C.On("AutoFarm")and(not C.On("AutoQuest")or S.FarmBetween or S.PlayForMe)or C.On("RootHalls")and inside then local mine=any(C.Here("Mobs"))and not(inside and C.On("RootHalls"))and C.Here("Mobs")or nil;if not mine and C.On("AutoQuest")and not inside then local near=F.Near();if any(near)and F.Hunt(near,"Fighting")then return end end;if F.Hunt(mine,"Fighting")then return end;local best;for _,id in ipairs(mobNames)do local d=B.Info(id);if(d.level or 1)<=C.Level()+S.LevelsAbove and(B.Away[id]or 0)<os.clock()and #areas(id)>0 and(not best or d.level>B.Info(best).level)then best=id end end;if best and F.Search(best)then return end end
         C.Halt();C.Doing(C.On("AutoQuest")and(any(C.Here("PickQuests"))and"Waiting for your quests to be on a board"or"Waiting for new quests")or C.On("AutoBoss")and"Waiting for a boss"or"Idle")
@@ -1100,7 +1108,7 @@ local function installFarm(C)
     local function clock(s)s=math.max(math.floor(s),0);return("%d:%02d"):format(s//60,s%60)end
     local function details()
         local rows={};if C.On("AutoQuest")then
-            for _,q in ipairs(F.Active())do local id=q.Def.Objective.Mob;local s=(B.Info(id)or{}).boss and F.Spawn(id);local note=s and(s.Up and" · boss is up"or s.Back>0 and" · boss back in "..clock(s.Back)or" · boss is down")or""
+            for _,q in ipairs(F.Active())do local id=q.Def.Objective.Mob;local s=(B.Info(id)or{}).boss and F.Spawn(id);local note=s and(F.Stick and F.Stick~=id and" · next"or s.Up and" · boss is up"or s.Back>0 and" · boss back in "..clock(s.Back)or" · boss is down")or""
                 if not S.AutoBoss and not worth(id)then note=" · needs Auto Boss"end;table.insert(rows,("%s %d/%d%s"):format((q.Def.Name:gsub("^Miniboss: ","")),q.Done,q.Def.Objective.Count or 1,note))end
             if #rows==0 then table.insert(rows,F.Offer and"New quests to pick up"or"No quest left to do until the boards change")end;local now=C.Now();table.insert(rows,"New quests in "..clock(Q.SecondsLeft(now))..((any(C.Here("PickQuests"))or S.BossQuests)and" · boss quests in "..clock(Q.MinibossSecondsLeft(now))or""))
         end
